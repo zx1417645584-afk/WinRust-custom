@@ -25,7 +25,7 @@ pub(crate) use icons::{
 };
 pub(crate) use logo::{navigation_px, start_logo};
 pub(crate) use surface::{
-    FrameBuf, PerPixelFrame, aero_layer, back_buffer, background, bar_alpha, bar_btn_inset, bar_btn_rad,
+    FrameBuf, aero_layer, back_buffer, background, bar_alpha, bar_btn_inset, bar_btn_rad,
     bar_compact_icon, bar_fonts, bar_label_pad, bar_mark_gap, fill_translucent, frame_buffer, key_of,
     layer, per_pixel_frame, present, wash_translucent,
 };

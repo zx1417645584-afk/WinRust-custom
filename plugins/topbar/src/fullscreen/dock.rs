@@ -1,8 +1,30 @@
 use super::*;
 
 use super::detect::{fullscreen_now, fs_settled};
+/// Whether a tray flyout or a tray icon's popup menu is holding an already-visible bar open.
+/// Never lets a `#32768` context menu from an unrelated window summon a bar that is already hidden.
+pub(crate) fn tray_menu_holds_bar(overflow_visible: bool, menu_visible: bool, bar_hidden: bool, bar_progress: f32) -> bool {
+    overflow_visible || (menu_visible && !bar_hidden && bar_progress > 0.0)
+}
+
+/// Whether `fs_update` should refresh `DESK_T` (keeping the bar shown) vs. expire it while fullscreen.
+/// Refreshing `DESK_T` during fullscreen caused an auto-hidden bar to pop up briefly whenever fullscreen ended.
+pub(crate) fn refresh_desk_timer_on_fs_update(fs: bool, hides: bool, fly_open: bool, over: bool, tray_busy: bool) -> bool {
+    !fs && (!hides || fly_open || over || tray_busy)
+}
+
 pub(crate) unsafe fn tray_in_use() -> bool {
-    IsWindowVisible(TRAYFLY.get()) != 0 || IsWindowVisible(FindWindowW(wide("#32768").as_ptr(), null())) != 0
+    let overflow_visible = IsWindowVisible(TRAYFLY.get()) != 0;
+    if overflow_visible {
+        return true;
+    }
+    let bar_hidden = DESK_HIDE.load(Relaxed);
+    let bar_progress = BAR_P.get();
+    if bar_hidden || bar_progress <= 0.0 {
+        return false;
+    }
+    let menu_visible = IsWindowVisible(FindWindowW(wide("#32768").as_ptr(), null())) != 0;
+    tray_menu_holds_bar(false, menu_visible, bar_hidden, bar_progress)
 }
 
 /// A window in the way of a bar at `bar` ([left, top, right, bottom]). Our file manager and the desktop share a class
@@ -144,7 +166,11 @@ pub(crate) unsafe fn fs_update(hwnd: HWND) {
         i18n::style::AutoHide::Smart => !fly::any_open() && front_covers(hwnd, bar_area()),
         i18n::style::AutoHide::Off => dock_covered(),
     };
-    if fs || !hides || fly::any_open() || over || tray_in_use() {
+    if fs {
+        // Expire the auto-hide dwell timer during fullscreen so leaving fullscreen does not
+        // spuriously pop up an auto-hidden bar when the pointer is away from the edge.
+        DESK_T.set(0);
+    } else if refresh_desk_timer_on_fs_update(fs, hides, fly::any_open(), over, tray_in_use()) {
         DESK_T.set(now);
     }
     // out of a full-screen app's way at once; auto-hide waits briefly after pointer leaves
@@ -236,5 +262,25 @@ pub(crate) unsafe fn keep_in_place(hwnd: HWND) {
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         place(hwnd);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn unrelated_context_menu_cannot_summon_hidden_bar() {
+    assert!(!tray_menu_holds_bar(false, true, true, 0.0), "hidden bar must stay hidden when any #32768 menu opens");
+    assert!(!tray_menu_holds_bar(false, true, true, 0.4), "bar already sliding away must not bounce back for a #32768 menu");
+    assert!(!tray_menu_holds_bar(false, true, false, 0.0), "bar at p=0 must not be summoned by a #32768 menu");
+    assert!(tray_menu_holds_bar(false, true, false, 1.0), "visible bar stays open while a tray icon #32768 menu is open");
+    assert!(tray_menu_holds_bar(true, false, true, 0.0), "topbar's own tray overflow popup always holds the bar");
+}
+
+#[cfg(test)]
+#[test]
+fn fullscreen_does_not_refresh_autohide_dwell_timer() {
+    assert!(!refresh_desk_timer_on_fs_update(true, true, false, false, false));
+    assert!(!refresh_desk_timer_on_fs_update(false, true, false, false, false));
+    assert!(refresh_desk_timer_on_fs_update(false, true, false, true, false));
+    assert!(refresh_desk_timer_on_fs_update(false, true, true, false, false));
+    assert!(refresh_desk_timer_on_fs_update(false, false, false, false, false));
 }
 
