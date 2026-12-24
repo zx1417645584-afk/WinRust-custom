@@ -82,6 +82,7 @@ mod pins;
 mod buttons;
 mod power;
 mod anim;
+mod adaptive_contrast;
 mod dim;
 mod fullscreen;
 mod activate;

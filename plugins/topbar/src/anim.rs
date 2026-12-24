@@ -5,10 +5,10 @@ use super::*;
 
 // the dock answers the pointer: in in a fifth of a second, out in a seventh (WinRust's bar keeps its calmer pace).
 // The wall-clock slide keeps these per style: same curve, the durations the two styles always had.
-const DOCK_SHOW_MS: f32 = 200.0;
-const DOCK_HIDE_MS: f32 = 150.0;
-const BAR_SHOW_MS: f32 = 380.0;
-const BAR_HIDE_MS: f32 = 240.0;
+const DOCK_SHOW_MS: f32 = 165.0;
+const DOCK_HIDE_MS: f32 = 130.0;
+const BAR_SHOW_MS: f32 = 165.0;
+const BAR_HIDE_MS: f32 = 130.0;
 const BAR_TIMER_MS: u32 = 4;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -89,7 +89,9 @@ pub(super) unsafe fn glow(dc: HDC, key: i32, on: bool, r: RECT, from: u32, to: u
     let t = if tray { on as u8 as f32 } else { hv(key, on) };
     let p = if tray && !on { 0.0 } else { press_t(key) };
     if t > 0.01 || p > 0.0 {
-        fill(dc, r, mix(mix(from, to, t), pal().accent, 0.5 * p), rad);
+        if !wash_translucent(dc, r, t * 0.15, p * 0.35, rad) {
+            fill(dc, r, mix(mix(from, to, t), pal().accent, 0.5 * p), rad);
+        }
     }
 }
 
@@ -161,9 +163,19 @@ pub(super) unsafe fn edge_watch(hwnd: HWND) {
     GetCursorPos(&mut pt);
     let (ml, mt, mr, mb) = (crate::barmon::left(), crate::barmon::top(), crate::barmon::left() + crate::barmon::width(), crate::barmon::top() + crate::barmon::height());
     let now = now_ms();
-    let on_main = pt.x >= ml && pt.x < mr && pt.y >= mt && pt.y < mb;
-    // hidden: the last rows of the screen; shown: anywhere over the dock's strip
-    let over = (on_main && (pt.y >= mb - sc(2).max(1) || (pt.y >= mb - bar_h() - dock_gap() && BAR_P.get() > 0.0))) || shelf::under(pt);
+    let on_main = pt.x >= ml && pt.x <= mr && pt.y >= mt && pt.y <= mb;
+    let edge = sc(2).max(1);
+    let over = (on_main && if vert() {
+        if i18n::style::side() == i18n::style::Side::Left {
+            pt.x <= ml + edge - 1 || (pt.x < ml + bar_h() && BAR_P.get() > 0.0)
+        } else {
+            pt.x >= mr - edge || (pt.x >= mr - bar_h() && BAR_P.get() > 0.0)
+        }
+    } else if at_top() {
+        pt.y <= mt + edge - 1 || (pt.y < mt + bar_h() && BAR_P.get() > 0.0)
+    } else {
+        pt.y >= mb - edge || (pt.y >= mb - bar_h() - dock_gap() && BAR_P.get() > 0.0)
+    }) || shelf::under(pt);
     if over || fly::any_open() || tray_in_use() || thumbs::preview_of() != NONE {
         DESK_T.set(now); // (previews close by themselves once the pointer has left them)
     }
@@ -257,6 +269,7 @@ pub(super) unsafe fn bar_step(hwnd: HWND) {
     }
     let shown = p > 0.0 && IsWindowVisible(hwnd) == 0;
     if shown {
+        crate::adaptive_contrast::poll(hwnd, true);
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
     let (px, py) = bar_pos();

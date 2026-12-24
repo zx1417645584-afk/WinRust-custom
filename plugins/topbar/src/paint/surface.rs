@@ -266,6 +266,105 @@ pub(crate) unsafe fn present(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, bg: 
     UpdateLayeredWindow(hwnd, null_mut(), null(), &size, dc, &from, 0, &blend, ULW_ALPHA) != 0
 }
 
+thread_local! {
+    static PER_PIXEL_BUF: Cell<(isize, *mut u32, i32, i32)> = const { Cell::new((0, null_mut(), 0, 0)) };
+}
+
+pub(crate) struct PerPixelFrame;
+
+impl Drop for PerPixelFrame {
+    fn drop(&mut self) {
+        PER_PIXEL_BUF.set((0, null_mut(), 0, 0));
+    }
+}
+
+/// Registers the active 32-bit per-pixel bar DIB so `fill_translucent` / `wash_translucent`
+/// can blend anti-aliased semi-transparent pills directly without producing opaque GDI blocks.
+pub(crate) fn per_pixel_frame(dc: HDC, bits: *mut u32, w: i32, h: i32) -> PerPixelFrame {
+    PER_PIXEL_BUF.set((dc as isize, bits, w, h));
+    PerPixelFrame
+}
+
+#[inline]
+pub(super) fn blend_per_pixel_fg(dst: &mut u32, src_rgb: [u32; 3], cov: f32) {
+    let fa = (cov.clamp(0.0, 1.0) * 255.0).round() as u32;
+    if fa == 0 {
+        return;
+    }
+    let p = *dst;
+    let da = p >> 24;
+    let inv = 255 - fa;
+    let out_a = fa + da * inv / 255;
+    let out_r = (src_rgb[0] * fa + ((p >> 16) & 255) * inv) / 255;
+    let out_g = (src_rgb[1] * fa + ((p >> 8) & 255) * inv) / 255;
+    let out_b = (src_rgb[2] * fa + (p & 255) * inv) / 255;
+    *dst = (out_a << 24) | (out_r << 16) | (out_g << 8) | out_b;
+}
+
+/// Draws an anti-aliased semi-transparent rounded rectangle directly onto the active per-pixel bar DIB.
+/// Preserves the `composite_pixel` invariant (`rgb = fg_premul + bg * (1 - fa)`) so overlays and
+/// DirectWrite text drawn on top stay mathematically exact at any bar opacity (including 0%).
+pub(crate) unsafe fn fill_translucent(dc: HDC, r: RECT, c: u32, a: f32, rad: i32) -> bool {
+    let (fdc, bits, fw, fh) = PER_PIXEL_BUF.get();
+    if fdc != dc as isize || bits.is_null() {
+        return false;
+    }
+    let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+    if w <= 0.0 || h <= 0.0 || a <= 0.004 {
+        return true;
+    }
+    GdiFlush();
+    let px = std::slice::from_raw_parts_mut(bits, (fw * fh) as usize);
+    let rad = if style().square() { 0.0 } else { (rad.max(0) as f32) / 2.0 };
+    let radius = rad.min(w / 2.0).min(h / 2.0).max(0.0);
+    let (x0, y0, x1, y1) = (r.left as f32, r.top as f32, r.right as f32, r.bottom as f32);
+    // COLORREF is 0x00BBGGRR -> [R, G, B]
+    let src_rgb = [c & 255, (c >> 8) & 255, (c >> 16) & 255];
+    let (ya, yb) = ((y0.floor() as i32).max(0), (y1.ceil() as i32).min(fh));
+    let (xa, xb) = ((x0.floor() as i32).max(0), (x1.ceil() as i32).min(fw));
+    if xa >= xb || ya >= yb {
+        return true;
+    }
+    for yy in ya..yb {
+        let py = yy as f32 + 0.5;
+        let cv = ((py + 0.5).min(y1) - (py - 0.5).max(y0)).clamp(0.0, 1.0) * a;
+        let dy = if py < y0 + radius { y0 + radius - py } else if py > y1 - radius { py - (y1 - radius) } else { 0.0 };
+        let row = &mut px[(yy * fw) as usize..((yy + 1) * fw) as usize];
+        if dy <= 0.0 || radius < 0.5 {
+            row[xa as usize..xb as usize].iter_mut().for_each(|p| blend_per_pixel_fg(p, src_rgb, cv));
+            continue;
+        }
+        let (la, rb) = (((x0 + radius).ceil() as i32).clamp(xa, xb), ((x1 - radius).floor() as i32).clamp(xa, xb));
+        for xx in xa..la {
+            let dx = x0 + radius - (xx as f32 + 0.5);
+            let cov = if dx <= 0.0 { 1.0 } else { (0.5 - ((dx * dx + dy * dy).sqrt() - radius)).clamp(0.0, 1.0) };
+            blend_per_pixel_fg(&mut row[xx as usize], src_rgb, cov * a);
+        }
+        if la < rb {
+            row[la as usize..rb as usize].iter_mut().for_each(|p| blend_per_pixel_fg(p, src_rgb, a));
+        }
+        for xx in rb.max(la)..xb {
+            let dx = xx as f32 + 0.5 - (x1 - radius);
+            let cov = if dx <= 0.0 { 1.0 } else { (0.5 - ((dx * dx + dy * dy).sqrt() - radius)).clamp(0.0, 1.0) };
+            blend_per_pixel_fg(&mut row[xx as usize], src_rgb, cov * a);
+        }
+    }
+    true
+}
+
+/// Soft frosted glass hover/active/press highlight for transparent (`per_pixel`) bars.
+/// Returns `false` outside a per-pixel bar paint so opaque bars keep their native solid fills.
+pub(crate) unsafe fn wash_translucent(dc: HDC, r: RECT, lit: f32, accent_t: f32, rad: i32) -> bool {
+    let total = (lit + accent_t * 0.5).clamp(0.0, 0.42);
+    if total <= 0.004 {
+        return PER_PIXEL_BUF.get().0 == dc as isize;
+    }
+    let base = if style().light() { rgb(20, 24, 34) } else { rgb(255, 255, 255) };
+    let tint = if accent_t > 0.01 { mix(base, pal().accent, (accent_t * 1.4).clamp(0.0, 0.65)) } else { base };
+    let alpha = if style().light() { total * 0.75 } else { total };
+    fill_translucent(dc, r, tint, alpha, rad)
+}
+
 /// The background's alpha for the chosen bar opacity. Never 0: a layered window's fully clear pixels let clicks
 /// through, and the bar's buttons must still take them at 0 %.
 pub(crate) fn bar_alpha() -> u8 {

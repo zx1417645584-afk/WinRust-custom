@@ -15,6 +15,21 @@ pub(crate) unsafe fn paint_power(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, 
         SelectObject(dc, f_glyph);
         return;
     }
+    if bar_alpha() < 255 {
+        // Transparent/translucent bar: omit the opaque resting pill so power icons float cleanly without a dark block.
+        SelectObject(dc, button_font);
+        for (i, &k) in power_keys().iter().enumerate() {
+            let rc = cell(l.power.0 + i as i32 * sc(32), sc(32));
+            let lit = hv(k, hot == k) * 0.16;
+            let pt = press_t(k) * 0.35;
+            if lit > 0.004 || pt > 0.004 {
+                wash_translucent(dc, rc, lit, pt, sc(8));
+            }
+            text(dc, match k { POW_R => "\u{E777}", POW_S => "\u{E7E8}", POW_H => hibernate_glyph(), _ => "\u{E765}" }, rc, pal().text, DT_CENTER);
+        }
+        SelectObject(dc, f_glyph);
+        return;
+    }
     fill(dc, pill, mix(pal().bg, pal().hover, 0.6), sc(8));
     SelectObject(dc, button_font);
     for (i, &k) in power_keys().iter().enumerate() {

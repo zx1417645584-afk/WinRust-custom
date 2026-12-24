@@ -147,20 +147,19 @@ pub(crate) unsafe fn fs_update(hwnd: HWND) {
     if fs || !hides || fly::any_open() || over || tray_in_use() {
         DESK_T.set(now);
     }
-    // out of a full-screen app's way at once; auto-hide waits for the pointer to be gone a while
-    let delay = if mac_cov { 250 } else { match opt(Opt::HideDelay) { 0 if mac_dock() => 500, 0 => 2000, ms => ms as u64 } }; // #321
-    if mac_dock() && !vert() && !at_top() {
-        let watch = !fs && hides;
-        if watch && !EDGE.get().0 {
+    // out of a full-screen app's way at once; auto-hide waits briefly after pointer leaves
+    let delay = if mac_cov { 180 } else { match opt(Opt::HideDelay) { 0 if mac_dock() => 220, 0 => 160, ms => ms as u64 } }; // #321
+    let watch = !fs && hides;
+    if watch {
+        if !EDGE.get().0 {
             SetTimer(hwnd, 44, 20, None);
-        } else if !watch && EDGE.get().0 {
-            KillTimer(hwnd, 44);
         }
-        EDGE.set((watch, delay));
+        EDGE.set((true, delay));
     } else if EDGE.get().0 {
         KillTimer(hwnd, 44);
         EDGE.set((false, 0));
     }
+    crate::adaptive_contrast::poll(hwnd, false);
     let desk = !fs && hides && now.saturating_sub(DESK_T.get()) >= delay;
     if DESK_HIDE.swap(desk, Relaxed) != desk {
         bar_anim(hwnd);

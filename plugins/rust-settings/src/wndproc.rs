@@ -282,6 +282,12 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 0
             }
             WM_KEYDOWN => on_keydown(hwnd, wp),
+            x if x == WM_APP + 77 => {
+                if wp > 0 {
+                    goto(hwnd, wp - 1);
+                }
+                0
+            }
             WM_DESTROY => {
                 frame::shutdown();
                 KillTimer(hwnd, 4);

@@ -124,6 +124,7 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
             hide_taskbar_if_shown();
             refresh_windows();
             keep_in_place(hwnd); // content-fit sizing follows opened, closed, or retitled app buttons immediately
+            crate::adaptive_contrast::poll(hwnd, true);
             repaint_if_changed(hwnd, false);
         }
         _ => {

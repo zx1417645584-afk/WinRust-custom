@@ -107,3 +107,20 @@ fn settled_row_requires_exact_positions_and_current_button_identities() {
     slides[1].0 = DragButton::Window(1);
     assert!(!settled(&slides));
 }
+
+#[test]
+fn translucent_pill_composites_without_opaque_dark_block() {
+    use super::surface::{blend_per_pixel_fg, composite_pixel};
+    let bg: u32 = 0x0020_2020; // dark theme background (cleared alpha byte)
+    let mut px = bg;
+    // 15% white frosted wash over dark bar background
+    blend_per_pixel_fg(&mut px, [255, 255, 255], 0.15);
+    assert!((px >> 24) > 30 && (px >> 24) < 45);
+    // At bar-opacity=0 (alpha=1), output alpha must stay ~15% translucent, NEVER 0xFF solid!
+    let out_clear = composite_pixel(bg, px, 1);
+    let out_a = out_clear >> 24;
+    assert!(out_a >= 35 && out_a <= 45, "expected soft translucent alpha, got {out_a}");
+    // At adaptive smoked dark alpha=116, output alpha smoothly combines wash + smoked glass
+    let out_smoked = composite_pixel(bg, px, 116);
+    assert!((out_smoked >> 24) > 125 && (out_smoked >> 24) < 155);
+}

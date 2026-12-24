@@ -17,8 +17,13 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         return;
     }
     BUSY.set(false);
-    let alpha = bar_alpha();
-    let per_pixel = alpha < 255;
+    let base_alpha = bar_alpha();
+    let per_pixel = base_alpha < 255;
+    let alpha = if per_pixel && !style().glass() {
+        crate::adaptive_contrast::effective_alpha(base_alpha)
+    } else {
+        base_alpha
+    };
     let dib = style().glass() || per_pixel || crate::dim::enabled();
     let (dc, bits) = FRAME.with(|slot| frame_buffer(slot, wdc, cr.right, h, dib));
     if dc.is_null() {
@@ -41,6 +46,8 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
         if per_pixel { background(bits, cr.right, h) } else { Vec::new() }
     };
+    let _pp_frame = (per_pixel && !style().glass() && !bits.is_null())
+        .then(|| per_pixel_frame(dc, bits, cr.right, h));
     let _pm = winrust_common::dwrite::premultiplied_scope(!style().glass() && alpha < 255);
     SetBkMode(dc, TRANSPARENT as i32);
     let [f_txt, f_small, f_glyph, f_bold] = bar_fonts();
@@ -104,15 +111,28 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             let att = !act && flash_phase() && flashing_in(&b.wins); // flashing: blinks until it is activated (#129)
             let (th, ta, tp) = (if lifted { 1.0 } else { hv(i as i32, hot == i as i32) }, hv(2000 + i as i32, act), press_t(i as i32));
             if th > 0.01 || ta > 0.01 || tp > 0.0 {
-                let base = if labeled { mix(pal().bg, pal().text, 0.05) } else { pal().bg };
-                fill(dc, r, mix(mix(mix(base, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), rad);
+                if per_pixel && !style().glass() && !win98 {
+                    let lit = (ta * 0.11 + th * 0.13 + if labeled { 0.05 } else { 0.0 }).min(0.26);
+                    wash_translucent(dc, r, lit, tp * 0.35, rad);
+                } else {
+                    let base = if labeled { mix(pal().bg, pal().text, 0.05) } else { pal().bg };
+                    fill(dc, r, mix(mix(mix(base, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), rad);
+                }
             } else if labeled || win98 || (win7() && !b.wins.is_empty()) {
                 // 98 buttons are always raised; 7 puts a glass tile under every running app
-                let base = if win98 { pal().bg } else { mix(pal().bg, pal().text, 0.05) };
-                fill(dc, r, base, rad);
+                if per_pixel && !style().glass() && !win98 {
+                    wash_translucent(dc, r, 0.06, 0.0, rad);
+                } else {
+                    let base = if win98 { pal().bg } else { mix(pal().bg, pal().text, 0.05) };
+                    fill(dc, r, base, rad);
+                }
             }
             if att {
-                fill(dc, r, mix(pal().bg, pal().accent, 0.4), rad);
+                if per_pixel && !style().glass() {
+                    fill_translucent(dc, r, pal().accent, 0.32, rad);
+                } else {
+                    fill(dc, r, mix(pal().bg, pal().accent, 0.4), rad);
+                }
             }
             if i == 0 {
                 // Windows logo in four tiles, lit from the top left; grows a little on hover, squeezes on click
@@ -165,7 +185,10 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     });
 
     // a hairline between the app buttons and the tray side
-    fill(dc, RECT { left: l.apps.0 - sc(5), top: mid - sc(9), right: l.apps.0 - sc(5) + 1, bottom: mid + sc(9) }, pal().line, 0);
+    let sep = RECT { left: l.apps.0 - sc(5), top: mid - sc(9), right: l.apps.0 - sc(5) + 1, bottom: mid + sc(9) };
+    if !(per_pixel && !style().glass() && fill_translucent(dc, sep, pal().text, 0.20, 0)) {
+        fill(dc, sep, pal().line, 0);
+    }
 
     if win98 { // the notification area is one sunken field
         fill(dc, RECT { left: l.apps.0 - sc(2), top, right: l.clock.1, bottom: bot }, mix(pal().bg, 0, 0.06), rad);
@@ -208,7 +231,9 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     let grp = RECT { left: tb.left + sc(lang_slot() + 2), top, right: tb.right, bottom: bot };
     let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I | DEV_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
     if tg > 0.01 || pg > 0.0 {
-        fill(dc, grp, mix(mix(pal().bg, tray::hover::color(), tg), pal().accent, 0.5 * pg), sc(8));
+        if !(per_pixel && !style().glass() && wash_translucent(dc, grp, tg * 0.15, pg * 0.35, sc(8))) {
+            fill(dc, grp, mix(mix(pal().bg, tray::hover::color(), tg), pal().accent, 0.5 * pg), sc(8));
+        }
     }
     let x = tb.left + sc(lang_slot());
     SelectObject(dc, f_bold);

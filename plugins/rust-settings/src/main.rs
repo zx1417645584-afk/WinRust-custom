@@ -111,9 +111,12 @@ fn main() {
     }
     let arg1 = args.get(1).map(String::as_str);
     let start = start_page(arg1);
+    let is_apply_uri = arg1.and_then(winrust_common::install::parse_apply_uri).is_some();
     let class = wide("WinRustSettings");
-    // Only a plain launch (the taskbar gear or Win+I) reuses a window. A page or update URI still runs its own action.
-    let _home_instance = if start.is_none() {
+    // Enforce single instance for both plain launch and page jumps (e.g. `rust-settings personalization`);
+    // only an update apply URI runs independently. Forward the requested page index via WM_APP + 77.
+    const WM_SETTINGS_NAVIGATE: u32 = WM_APP + 77;
+    let _home_instance = if !is_apply_uri {
         use std::os::windows::io::{FromRawHandle, OwnedHandle};
         let name = wide(r"Local\WinRust.Settings.Home");
         unsafe {
@@ -122,6 +125,9 @@ fn main() {
             let guard = (!h.is_null()).then(|| OwnedHandle::from_raw_handle(h));
             let old = FindWindowW(class.as_ptr(), null());
             if !old.is_null() {
+                if let Some(pg) = start {
+                    PostMessageW(old, WM_SETTINGS_NAVIGATE, pg + 1, 0);
+                }
                 if IsIconic(old) != 0 { ShowWindowAsync(old, SW_RESTORE); }
                 SetForegroundWindow(GetLastActivePopup(old));
                 return;
@@ -173,6 +179,11 @@ fn main() {
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }
+        // Explicitly shut down GDI+ and exit so background audio/Wi-Fi watcher threads never leave a zombie process.
+        if token != 0 {
+            windows_sys::Win32::Graphics::GdiPlus::GdiplusShutdown(token);
+        }
+        std::process::exit(0);
     }
 }
 
