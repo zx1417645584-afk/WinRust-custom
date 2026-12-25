@@ -5,6 +5,7 @@ use super::*;
 
 thread_local! {
     static WHEEL_REST: Cell<(bool, i32)> = const { Cell::new((false, 0)) }; // see wheel_steps
+    static TRAY_RPRESS: Cell<Option<(HWND, u32, u32, u32)>> = const { Cell::new(None) }; // pending tray icon right-click until WM_RBUTTONUP
 }
 
 /// Whole notches (up is positive) a wheel message completes. A touchpad or a free-spinning wheel sends many messages of less
@@ -111,6 +112,22 @@ pub(super) unsafe fn on_input(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
                     return;
                 }
             }
+            // Tray app icon right-click: post WM_RBUTTONDOWN now, and defer WM_RBUTTONUP + WM_CONTEXTMENU
+            // until WM_RBUTTONUP (matching Windows Explorer so TrackPopupMenuEx never collides with a held RMB).
+            if msg == WM_RBUTTONDOWN && (TAPP + 1..=-900).contains(&h) {
+                let slot = (h - TAPP) as usize;
+                let ti = bar_idx().get(slot - 1).and_then(|&i| TAPPS.with_borrow(|t| t.get(i).map(|x| (x.hwnd, x.uid, x.cb, x.ver))));
+                if let Some(ti) = ti {
+                    TRAY_RPRESS.set(Some(ti));
+                    SetCapture(hwnd);
+                    hide_tip(hwnd);
+                    thumbs::hide_preview();
+                    press(h);
+                    tray_rbutton_down(ti);
+                    InvalidateRect(hwnd, null(), 0);
+                    return;
+                }
+            }
             hide_tip(hwnd);
             thumbs::hide_preview();
             if h != NONE {
@@ -149,7 +166,24 @@ pub(super) unsafe fn on_input(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
                 InvalidateRect(hwnd, null(), 0);
             }
         }
-        WM_CAPTURECHANGED => { TRAY_DRAG.take(); if BUTTON_DRAG.take().is_some_and(|d| d.moved) { save_button_order(); } }
+        WM_RBUTTONUP => {
+            if let Some(ti) = TRAY_RPRESS.take() {
+                if GetCapture() == hwnd {
+                    ReleaseCapture();
+                }
+                let x = (lp & 0xffff) as i16 as i32;
+                let y = (lp >> 16) as i16 as i32;
+                let mut cr: RECT = zeroed();
+                GetClientRect(hwnd, &mut cr);
+                let pad = sc(16);
+                let inside = x >= -pad && x <= cr.right + pad && y >= -pad && y <= cr.bottom + pad;
+                if inside {
+                    tray_rbutton_up(ti);
+                }
+                InvalidateRect(hwnd, null(), 0);
+            }
+        }
+        WM_CAPTURECHANGED => { TRAY_RPRESS.take(); TRAY_DRAG.take(); if BUTTON_DRAG.take().is_some_and(|d| d.moved) { save_button_order(); } }
         _ => {}
     }
 }

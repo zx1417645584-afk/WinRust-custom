@@ -44,15 +44,20 @@ pub(super) unsafe fn appbar_answer(d: &[u8]) -> LRESULT {
     if msg != ABM_GETTASKBARPOS || h == 0 || pid == 0 {
         return 0;
     }
-    let lib = LoadLibraryW(wide("shlwapi.dll").as_ptr());
-    if lib.is_null() {
-        return 0;
-    }
-    let (Some(lock), Some(unlock)) = (GetProcAddress(lib, c"SHLockShared".as_ptr().cast()), GetProcAddress(lib, c"SHUnlockShared".as_ptr().cast())) else {
+    type LockFn = unsafe extern "system" fn(HANDLE, u32) -> *mut core::ffi::c_void;
+    type UnlockFn = unsafe extern "system" fn(*mut core::ffi::c_void) -> i32;
+    static SH_FNS: std::sync::OnceLock<Option<(LockFn, UnlockFn)>> = std::sync::OnceLock::new();
+    let Some(&(lock, unlock)) = SH_FNS.get_or_init(|| {
+        let lib = LoadLibraryW(wide("shlwapi.dll").as_ptr());
+        if lib.is_null() {
+            return None;
+        }
+        let lock = GetProcAddress(lib, c"SHLockShared".as_ptr().cast())?;
+        let unlock = GetProcAddress(lib, c"SHUnlockShared".as_ptr().cast())?;
+        Some((std::mem::transmute::<_, LockFn>(lock), std::mem::transmute::<_, UnlockFn>(unlock)))
+    }).as_ref() else {
         return 0;
     };
-    let lock: unsafe extern "system" fn(HANDLE, u32) -> *mut core::ffi::c_void = std::mem::transmute(lock);
-    let unlock: unsafe extern "system" fn(*mut core::ffi::c_void) -> i32 = std::mem::transmute(unlock);
     let p = lock(h as HANDLE, pid);
     if p.is_null() {
         return 0;
@@ -214,13 +219,20 @@ pub(super) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
                 return r;
             }
         }
-        // SHAppBarMessage (our own bar's work-area reservation, ABM_SETSTATE...) also goes to "Shell_TrayWnd": hand it to explorer's
-        // with a timeout: a hung explorer must not freeze the bar. Without explorer's taskbar (rs-shell), answer the bar position
-        // ourselves: nobody else does.
+        // Answer read-only ABM_GETTASKBARPOS locally in <0.01 ms instead of blocking the UI thread up to 300 ms
+        // forwarding to Explorer's hidden Shell_TrayWnd (many tray apps query this right before TrackPopupMenu).
+        if c.dw == 0 && c.cb >= 0x34 && !c.p.is_null() {
+            let data = std::slice::from_raw_parts(c.p, c.cb as usize);
+            if appbar_request(data).is_some_and(|(m, _, _)| m == ABM_GETTASKBARPOS) {
+                return appbar_answer(data);
+            }
+        }
+        // Other SHAppBarMessage requests (work-area reservation, ABM_SETSTATE...) go to explorer's Shell_TrayWnd
+        // with a tight timeout so a busy explorer never stalls our UI thread.
         let other = find_other("Shell_TrayWnd");
         if !other.is_null() {
             let mut r = 0usize;
-            SendMessageTimeoutW(other, msg, wp, lp, SMTO_ABORTIFHUNG, 300, &mut r);
+            SendMessageTimeoutW(other, msg, wp, lp, SMTO_ABORTIFHUNG, 100, &mut r);
             return r as LRESULT;
         }
         if c.dw == 0 && c.cb >= 0x34 && !c.p.is_null() {

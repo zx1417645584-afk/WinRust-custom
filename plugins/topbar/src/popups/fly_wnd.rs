@@ -4,6 +4,10 @@ use super::*;
 use super::overflow::*;
 use super::vol_osd::hint_font;
 
+thread_local! {
+    static FLY_RPRESS: Cell<Option<((HWND, u32, u32, u32), u32)>> = const { Cell::new(None) };
+}
+
 pub(crate) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if matches!(msg, WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE) && IsWindowVisible(hwnd) != 0 {
         fly_refresh();
@@ -86,9 +90,27 @@ pub(crate) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
             InvalidateRect(hwnd, null(), 0);
             0
         }
-        WM_CAPTURECHANGED | WM_CANCELMODE => { cancel_fly_press(hwnd); 0 }
+        WM_CAPTURECHANGED | WM_CANCELMODE => { FLY_RPRESS.take(); cancel_fly_press(hwnd); 0 }
         WM_LBUTTONUP => {
             if let Some(press) = FLY_PRESS.take() { release_fly_press(hwnd, lp, press); }
+            0
+        }
+        WM_RBUTTONUP => {
+            if let Some((ti, pid)) = FLY_RPRESS.take() {
+                if GetCapture() == hwnd {
+                    ReleaseCapture();
+                }
+                let x = (lp & 0xffff) as i16 as i32;
+                let y = (lp >> 16) as i16 as i32;
+                let mut cr: RECT = zeroed();
+                GetClientRect(hwnd, &mut cr);
+                let pad = fly_px(16);
+                if x >= -pad && x <= cr.right + pad && y >= -pad && y <= cr.bottom + pad {
+                    TRAY_MENU_OWNER.set(pid);
+                    TRAY_MENU_UNTIL.set(now_ms() + 700);
+                    tray_rbutton_up(ti);
+                }
+            }
             0
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
@@ -112,9 +134,12 @@ pub(crate) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
                 } else {
                     let mut pid = 0;
                     GetWindowThreadProcessId(owner.0, &mut pid);
+                    let ti = (owner.0, owner.1, cb, ver);
+                    FLY_RPRESS.set(Some((ti, pid)));
+                    SetCapture(hwnd);
                     TRAY_MENU_OWNER.set(pid);
                     TRAY_MENU_UNTIL.set(now_ms() + 700);
-                    tray_click((owner.0, owner.1, cb, ver), false);
+                    tray_rbutton_down(ti);
                 }
             }
             0

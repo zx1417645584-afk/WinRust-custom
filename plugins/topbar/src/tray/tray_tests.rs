@@ -259,6 +259,31 @@ mod tray_cases {
     }
 
     #[test]
+    fn split_right_click_posts_down_then_up_and_context_menu() {
+        unsafe {
+            let owner = CreateWindowExW(WS_EX_NOACTIVATE, wide("STATIC").as_ptr(), null(),
+                WS_POPUP, -28000, -25000, 10, 10, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            assert!(!owner.is_null());
+            const CB: u32 = WM_APP + 31;
+            tray_rbutton_down((owner, 7, CB, 3));
+            let mut down = Vec::new();
+            let mut m = MSG::default();
+            while PeekMessageW(&mut m, owner, CB, CB, PM_REMOVE) != 0 {
+                down.push((m.wParam, m.lParam));
+            }
+            assert_eq!(down, [(7, WM_RBUTTONDOWN as isize)], "button down posts only WM_RBUTTONDOWN");
+
+            tray_rbutton_up((owner, 7, CB, 3));
+            let mut up = Vec::new();
+            while PeekMessageW(&mut m, owner, CB, CB, PM_REMOVE) != 0 {
+                up.push((m.wParam, m.lParam));
+            }
+            assert_eq!(up, [(7, WM_RBUTTONUP as isize), (7, WM_CONTEXTMENU as isize)], "button up posts WM_RBUTTONUP + WM_CONTEXTMENU");
+            DestroyWindow(owner);
+        }
+    }
+
+    #[test]
     fn finds_a_message_only_tray_owner_without_broadcasting() {
         unsafe {
             let owner = CreateWindowExW(0, wide("STATIC").as_ptr(), null(), 0,

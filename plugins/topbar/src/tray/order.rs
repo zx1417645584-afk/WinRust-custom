@@ -26,15 +26,52 @@ pub(super) unsafe fn post_icon_at(hwnd: HWND, uid: u32, cb: u32, ver: u32, ev: u
     }
 }
 
+const ASFW_ANY: u32 = u32::MAX;
+
+/// Grants foreground permission to the tray icon's owner (and any helper process it delegates its menu to).
+unsafe fn allow_tray_foreground(hwnd: HWND) {
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    // Grant ASFW_ANY first so child/helper processes showing the tray menu are never stalled by foreground lock,
+    // plus explicit pid fallback.
+    AllowSetForegroundWindow(ASFW_ANY);
+    if pid != 0 {
+        AllowSetForegroundWindow(pid);
+    }
+}
+
+/// First half of a tray icon right-click (sent on WM_RBUTTONDOWN, matching Windows Explorer).
+pub(crate) unsafe fn tray_rbutton_down(t: (HWND, u32, u32, u32)) {
+    let (hwnd, uid, cb, ver) = t;
+    if cb == 0 || hwnd.is_null() {
+        return;
+    }
+    allow_tray_foreground(hwnd);
+    post_icon(hwnd, uid, cb, ver, WM_RBUTTONDOWN);
+}
+
+/// Second half of a tray icon right-click (sent on WM_RBUTTONUP, after the physical button is released
+/// so TrackPopupMenuEx never collides with a still-held right mouse button).
+pub(crate) unsafe fn tray_rbutton_up(t: (HWND, u32, u32, u32)) {
+    let (hwnd, uid, cb, ver) = t;
+    if cb == 0 || hwnd.is_null() {
+        return;
+    }
+    allow_tray_foreground(hwnd);
+    let post = |ev| post_icon(hwnd, uid, cb, ver, ev);
+    post(WM_RBUTTONUP);
+    if ver >= 3 {
+        post(WM_CONTEXTMENU);
+    }
+}
+
 /// Posts the same messages explorer would for a click on the icon; the app shows its own window or menu.
 pub(crate) unsafe fn tray_click(t: (HWND, u32, u32, u32), left: bool) {
     let (hwnd, uid, cb, ver) = t;
     if cb == 0 || hwnd.is_null() {
         return;
     }
-    let mut pid = 0u32;
-    GetWindowThreadProcessId(hwnd, &mut pid);
-    AllowSetForegroundWindow(pid); // so the app can bring its popup menu to the front
+    allow_tray_foreground(hwnd);
     let post = |ev| post_icon(hwnd, uid, cb, ver, ev);
     // what Explorer sends: the raw button messages always, plus NIN_SELECT / WM_CONTEXTMENU from version 3 on
     // (Explorer sends these for version 3 icons too, and icons that only show their menu on WM_CONTEXTMENU missed

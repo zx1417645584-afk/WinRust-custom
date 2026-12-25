@@ -11,7 +11,7 @@ mod tray_tests;
 pub(crate) use msg::window_pid;
 pub(crate) use proc::{tray_px, main_icon_bounds, overflow_icon_bounds};
 use proc::tray_proc;
-pub(crate) use order::{tray_click, bar_idx, drag_shown, windows_promoted, chevron_shown, tray_count, tray_slot, drag_overflow, over_idx, reset_shown, toggle_shown};
+pub(crate) use order::{tray_click, tray_rbutton_down, tray_rbutton_up, bar_idx, drag_shown, windows_promoted, chevron_shown, tray_count, tray_slot, drag_overflow, over_idx, reset_shown, toggle_shown};
 #[cfg(test)]
 pub(crate) use order::TEST_SHOW_ALL;
 
