@@ -1,7 +1,7 @@
 //! Glass surface baking (`base`), alpha finishing (`finish`), layered presentation (`present`), and PNG dump.
 
 use super::*;
-use super::capture::{Area, CACHE, HOME, SERIAL, cut, flat, grab_for, trace};
+use super::capture::{Area, CACHE, HOME, cut, flat, grab_for, keep, look_again, take_look, trace};
 use super::fade::{Key, fade_frame};
 use super::gpu::{FAILS, Job, PAUSED, READY, STATE, TX};
 use super::tilt_fill::{TILT, show_tilted};
@@ -33,11 +33,21 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
     let need = Area { left: scene.left.max(vx), top: scene.top.max(vy), right: scene.right.min(vr), bottom: scene.bottom.min(vb) };
     let want = if id == crate::BAR.load(Relaxed) { Area { left: vx, right: vr, ..need } } else { need };
     let use_gpu = gpu && ready();
+    CACHE.with_borrow_mut(|c| {
+        if !c.contains_key(&id) {
+            c.retain(|&k, _| IsWindow(k as HWND) != 0); // closed windows: each keeps about 5 MB of pictures
+        }
+    });
     if use_gpu {
-        let (have, shown) = CACHE.with_borrow(|c| {
-            c.get(&id).map_or((false, false), |e| {
+        let (have, shown) = CACHE.with_borrow_mut(|c| {
+            c.get_mut(&id).map_or((false, false), |e| {
+                take_look(e);
                 let covers = !e.cap_px.is_empty() && e.cap.left <= need.left && e.cap.right >= need.right && e.cap.top <= need.top && e.cap.bottom >= need.bottom;
-                (covers && !(live && e.stale), e.shown)
+                // out of date, but good enough until the new copy is there (stale again meanwhile: one more after it)
+                if covers && live && e.stale && e.shown && e.look.is_none() && look_again(e, hwnd, want) {
+                    e.stale = false;
+                }
+                (covers && (!(live && e.stale) || e.look.is_some()), e.shown)
             })
         });
         if !have {
@@ -45,17 +55,9 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
             let px = grab_for(hwnd, shown, want);
             trace(if shown { "capture-behind" } else { "capture" }, t0, want.right - want.left, want.bottom - want.top);
             CACHE.with_borrow_mut(|c| {
-                if c.len() > 12 {
-                    c.retain(|&k, _| k == id || IsWindow(k as HWND) != 0);
-                }
                 let e = c.entry(id).or_default();
-                // the same picture as before (nothing moved behind the glass): the glass made from it stands
-                if e.cap != want || e.cap_px != px {
-                    e.cap = want;
-                    e.cap_px = px;
-                    e.serial = SERIAL.fetch_add(1, Relaxed);
-                }
-                e.stale = false;
+                keep(e, want, px);
+                (e.stale, e.look) = (false, None);
             });
         }
     }
@@ -114,10 +116,10 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
                 }
                 let k = 1.0 / f as f32;
                 let (reply, got) = sync_channel(1);
-                let job = Job { w: lw as u32, h: lh as u32, ppp: crate::SCALE.get().max(0.5) * k, bg, shape: [m as f32 * k, m as f32 * k, w as f32 * k, h as f32 * k, radius as f32 * k], mat, tint: cfg.tint as f32 / 100.0, clarity: cfg.clarity as f32 / 100.0, light };
+                let job = Job { hwnd: id, w: lw as u32, h: lh as u32, ppp: crate::SCALE.get().max(0.5) * k, bg, shape: [m as f32 * k, m as f32 * k, w as f32 * k, h as f32 * k, radius as f32 * k], mat, tint: cfg.tint as f32 / 100.0, clarity: cfg.clarity as f32 / 100.0, light };
                 asked = match TX.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                     Some(t) => match t.try_send((job, reply)) {
-                        Ok(()) => Some((key, got)),
+                        Ok(()) => Some((key, got, t0)),
                         Err(TrySendError::Disconnected(_)) => {
                             READY.store(false, Relaxed);
                             STATE.store(3, Relaxed);
@@ -129,15 +131,19 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
                 };
             }
             if use_gpu {
-                // The whole bar waits here. On screen already: two frames at most, then the old glass stays until the new one
-                // is there. A surface that has nothing to show yet waits a little longer, or it would open plain.
+                // On screen already: nothing waits, the old glass stays until the new one is there (the worker has the surface
+                // painted again then). A surface that has nothing to show yet waits a little, or it would open plain.
                 let old = e.shown && e.baked.len() == frame.len();
                 let wait = std::time::Instant::now();
-                if let Some((of, got)) = asked {
+                let mut hung = false;
+                if let Some((of, got, since)) = asked {
                     made = of;
-                    match got.recv_timeout(Duration::from_millis(if old { 30 } else { 150 })) {
+                    match got.recv_timeout(Duration::from_millis(if old { 0 } else { 150 })) {
                         Ok(px) => glass = Some(px).filter(|px| px.len() == (lw * lh * 4) as usize),
-                        Err(RecvTimeoutError::Timeout) => e.asked = Some((of, got)),
+                        Err(RecvTimeoutError::Timeout) => {
+                            hung = since.elapsed() >= Duration::from_secs(1);
+                            e.asked = Some((of, got, since));
+                        }
                         Err(RecvTimeoutError::Disconnected) => {}
                     }
                 }
@@ -147,14 +153,16 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
                 } else {
                     // counted in waited time: about a second in all, whatever the length of one wait
                     let ms = wait.elapsed().as_millis() as u32 + 1;
-                    if FAILS.fetch_add(ms, Relaxed) + ms >= 1000 {
+                    if FAILS.fetch_add(ms, Relaxed) + ms >= 1000 || hung {
                         FAILS.store(0, Relaxed);
                         PAUSED.store(crate::now_ms() + 30_000, Relaxed);
                     }
                     if old {
                         e.key = Key::default();
                         trace("late", t0, w, h);
-                        InvalidateRect(hwnd, std::ptr::null(), 0); // looks for the answer again
+                        if e.asked.is_none() {
+                            InvalidateRect(hwnd, std::ptr::null(), 0); // dropped or not taken: asks again
+                        }
                         frame.copy_from_slice(&e.baked);
                         return;
                     }
@@ -250,7 +258,9 @@ pub(crate) unsafe fn present(hwnd: HWND, dc: HDC, bits: *mut u32, w: i32, h: i32
         (t.w, t.h) = (w, h);
         t.k
     });
-    fade_frame(hwnd, frame, w, h, lean > 0.0);
+    // new glass that comes while the dock slides is simply there: no going over to it
+    let sliding = hwnd as isize == crate::BAR.load(Relaxed) && crate::bar_sliding();
+    fade_frame(hwnd, frame, w, h, lean > 0.0 || sliding);
     if lean > 0.0 {
         show_tilted(hwnd);
         trace("present", t0, w, h);

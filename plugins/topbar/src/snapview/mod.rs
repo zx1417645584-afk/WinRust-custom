@@ -1,6 +1,6 @@
 //! Drag-to-edge snap (snap_proc in snap.rs): the rule that decides where a dropped window goes, and a translucent
 //! rectangle that shows that place while the window is still being dragged, before the button is released (as Windows
-//! does). The drop and the preview both ask `edge_target`, so the preview always shows what the drop will do.
+//! does). The drop and the preview both ask `targets`, so the preview always shows what the drop will do.
 //! topbar is only system aware: on a monitor whose scale differs from the primary's, its coordinates are scaled
 //! (virtualized). The rule therefore runs in a per-monitor (PMv2) scope, where the cursor, the monitors and the target
 //! are all in physical pixels; the preview window is per-monitor aware too.
@@ -23,14 +23,21 @@ pub(crate) enum Edge {
     Max,
     Left,
     Right,
+    Top,
+    Bottom,
     TopLeft,
     TopRight,
     BottomLeft,
     BottomRight,
 }
 
-/// Four corners tile the corresponding quarter of the work area. The top and side bands retain their existing
-/// maximize and half-screen behavior away from corners. Use this rule for both the preview and the drop.
+pub(crate) fn is_portrait(r: RECT) -> bool {
+    crate::winkeys::is_portrait([r.left, r.top, r.right, r.bottom])
+}
+
+/// Four corners tile the corresponding quarter of the work area. On landscape monitors the top and side bands keep
+/// maximize and left/right halves. On portrait monitors the bottom and side bands snap to top/bottom halves.
+/// Use this rule for both the preview and the drop.
 pub(crate) fn edge_rule(pt: POINT, m: RECT, a: RECT) -> Option<(Edge, RECT)> {
     let mid_x = a.left + (a.right - a.left) / 2;
     let mid_y = a.top + (a.bottom - a.top) / 2;
@@ -38,6 +45,7 @@ pub(crate) fn edge_rule(pt: POINT, m: RECT, a: RECT) -> Option<(Edge, RECT)> {
     let right_edge = pt.x >= m.right - 2;
     let top_edge = pt.y <= m.top + 1;
     let bottom_edge = pt.y >= m.bottom - 2;
+    let portrait = is_portrait(m);
     let r = |left, top, right, bottom| RECT { left, top, right, bottom };
     match (left_edge, right_edge, top_edge, bottom_edge) {
         (true, _, true, _) => Some((Edge::TopLeft, r(a.left, a.top, mid_x, mid_y))),
@@ -45,6 +53,9 @@ pub(crate) fn edge_rule(pt: POINT, m: RECT, a: RECT) -> Option<(Edge, RECT)> {
         (true, _, _, true) => Some((Edge::BottomLeft, r(a.left, mid_y, mid_x, a.bottom))),
         (_, true, _, true) => Some((Edge::BottomRight, r(mid_x, mid_y, a.right, a.bottom))),
         (_, _, true, _) => Some((Edge::Max, a)),
+        (_, _, _, true) if portrait => Some((Edge::Bottom, r(a.left, mid_y, a.right, a.bottom))),
+        (true, _, _, _) | (_, true, _, _) if portrait && pt.y < mid_y => Some((Edge::Top, r(a.left, a.top, a.right, mid_y))),
+        (true, _, _, _) | (_, true, _, _) if portrait => Some((Edge::Bottom, r(a.left, mid_y, a.right, a.bottom))),
         (true, _, _, _) => Some((Edge::Left, r(a.left, a.top, mid_x, a.bottom))),
         (_, true, _, _) => Some((Edge::Right, r(mid_x, a.top, a.right, a.bottom))),
         _ => None,
@@ -59,8 +70,33 @@ pub(crate) fn decide(pt: POINT, m: RECT, a: RECT, resizable: bool, maximized: bo
     edge_rule(pt, m, a)
 }
 
-/// The pointer must stay on one target this long before the preview appears: a slow drag across the shared edge of two
-/// monitors passes through both bands and must not flash.
+/// How near (px at 100 %) the pointer has to be to a side edge shared with another monitor. Nothing stops it there, so the
+/// 2 px of an outer edge are too few to aim at.
+pub(crate) const INNER_BAND: i32 = 12;
+
+/// The point `edge_rule` gets for a pointer near a side edge that leads to another monitor. The pointer passes over such an
+/// edge on its way to the next monitor, so it counts only where it `rested`: then the whole band is the edge, before that
+/// (and while a window is resized) none of it is. An edge is shared only as far as the other monitor reaches: above and
+/// below that the pointer stops, as at an outer edge. `on_monitor`: is there a monitor at this point? `band`: its width in px.
+pub(crate) fn inner_edge(pt: POINT, m: RECT, band: i32, rested: bool, on_monitor: impl Fn(POINT) -> bool) -> POINT {
+    let at = |x| POINT { x, y: pt.y };
+    if pt.x < m.left + band && on_monitor(at(m.left - 1)) {
+        at(if rested { m.left } else { m.left + band })
+    } else if pt.x >= m.right - band && on_monitor(at(m.right)) {
+        at(if rested { m.right - 1 } else { m.right - 1 - band })
+    } else {
+        pt
+    }
+}
+
+/// Is the window being resized (not moved)? A resize leaves a side edge and a top or bottom edge where they were; a move
+/// to a monitor with another scale changes the size too, but moves all four. `from`: the rectangle when the drag started.
+pub(crate) fn resized(from: Rt, now: Rt) -> bool {
+    (from.2 - from.0, from.3 - from.1) != (now.2 - now.0, now.3 - now.1) && (from.0 == now.0 || from.2 == now.2) && (from.1 == now.1 || from.3 == now.3)
+}
+
+/// The pointer must stay on one target this long before the preview appears: a drag across the shared edge of two
+/// monitors passes through both bands and must not flash. A drop on a shared edge snaps only after this time too.
 pub(crate) const DWELL_MS: u64 = 150;
 /// A drag never lasts this long: the preview gives up (it must never stay on screen).
 pub(crate) const CAP_MS: u64 = 120_000;
@@ -94,6 +130,15 @@ pub(crate) fn tick(d: &mut Dwell, target: Option<(Edge, RECT)>, now: u64) -> Opt
     };
     d.on = Some((e, t(r), since));
     (now.saturating_sub(since) >= DWELL_MS).then(|| inset(r, INSET))
+}
+
+/// Where a drop goes: `rested`, the target counting shared edges, once the pointer has been on it for the dwell; until then
+/// `plain`, the target without them.
+pub(crate) fn drop_target(d: &Dwell, rested: Option<(Edge, RECT)>, plain: Option<(Edge, RECT)>, now: u64) -> Option<(Edge, RECT)> {
+    match (d.on, rested) {
+        (Some((pe, pr, since)), Some((e, r))) if pe == e && pr == t(r) && now.saturating_sub(since) >= DWELL_MS => rested,
+        _ => plain,
+    }
 }
 
 /// Should the preview keep running? `age`: ms since the drag started; `exists`: the window is still there; `moving`: its
@@ -172,12 +217,25 @@ mod tests {
         assert_eq!(at(&mons, p(4500, -196)), Some((Edge::Max, (3840, -196, 5280, 2364))));
         assert_eq!(at(&mons, p(4500, -195)), Some((Edge::Max, (3840, -196, 5280, 2364))));
         assert_eq!(at(&mons, p(4500, -194)), None);
-        assert_eq!(at(&mons, p(3840, 100)), Some((Edge::Left, (3840, -196, 4560, 2364))));
-        assert_eq!(at(&mons, p(3841, -100)), Some((Edge::Left, (3840, -196, 4560, 2364))));
+        assert_eq!(at(&mons, p(3840, 100)), Some((Edge::Top, (3840, -196, 5280, 1084))));
+        assert_eq!(at(&mons, p(3841, -100)), Some((Edge::Top, (3840, -196, 5280, 1084))));
         assert_eq!(at(&mons, p(3842, 100)), None);
-        assert_eq!(at(&mons, p(5279, 2000)), Some((Edge::Right, (4560, -196, 5280, 2364))));
-        assert_eq!(at(&mons, p(5278, 2000)), Some((Edge::Right, (4560, -196, 5280, 2364))));
+        assert_eq!(at(&mons, p(5279, 2000)), Some((Edge::Bottom, (3840, 1084, 5280, 2364))));
+        assert_eq!(at(&mons, p(5278, 2000)), Some((Edge::Bottom, (3840, 1084, 5280, 2364))));
         assert_eq!(at(&mons, p(5277, 2000)), None);
+        assert_eq!(at(&mons, p(4500, 2363)), Some((Edge::Bottom, (3840, 1084, 5280, 2364))));
+        assert_eq!(at(&mons, p(3840, -196)), Some((Edge::TopLeft, (3840, -196, 4560, 1084))));
+        assert_eq!(at(&mons, p(5279, -196)), Some((Edge::TopRight, (4560, -196, 5280, 1084))));
+        assert_eq!(at(&mons, p(3840, 2363)), Some((Edge::BottomLeft, (3840, 1084, 4560, 2364))));
+        assert_eq!(at(&mons, p(5279, 2363)), Some((Edge::BottomRight, (4560, 1084, 5280, 2364))));
+        assert_eq!(at(&mons, p(3840, 1083)), Some((Edge::Top, (3840, -196, 5280, 1084))));
+        assert_eq!(at(&mons, p(3840, 1084)), Some((Edge::Bottom, (3840, 1084, 5280, 2364))));
+        assert!(is_portrait(POR.1) && !is_portrait(PRI.1));
+        // Orientation follows the monitor rectangle, not a taskbar-trimmed work area.
+        let near_square_m = RECT { left: 0, top: 0, right: 1080, bottom: 1120 };
+        let near_square_a = RECT { left: 0, top: 0, right: 1080, bottom: 1036 };
+        assert_eq!(edge_rule(p(0, 200), near_square_m, near_square_a).map(|(e, r)| (e, t(r))), Some((Edge::Top, (0, 0, 1080, 518))));
+        assert!(!is_portrait(RECT { left: 0, top: 0, right: 1000, bottom: 1000 }));
     }
 
     #[test]
@@ -246,9 +304,95 @@ mod tests {
             }
         }
         let rects: Vec<_> = seen.iter().map(|&(_, r)| r).collect();
-        assert_eq!(rects, vec![(1928, 8, 3832, 2068), (3848, -188, 4552, 2356)]);
+        assert_eq!(rects, vec![(1928, 8, 3832, 2068), (3848, -188, 5272, 1076)]);
         assert_eq!(seen[0].0, 3839);
         assert_eq!(seen[1].0, 3840);
+    }
+
+    /// (what the preview's target is, where a drop before the dwell goes) with the pointer at `pt`, 12 px bands.
+    fn both(mons: &[(RECT, RECT)], pt: POINT) -> (Option<(Edge, Rt)>, Option<(Edge, Rt)>) {
+        let (m, a) = pick(mons, pt);
+        let on = |q: POINT| mons.iter().any(|(m, _)| q.x >= m.left && q.x < m.right && q.y >= m.top && q.y < m.bottom);
+        let to = |rested| decide(inner_edge(pt, m, INNER_BAND, rested, on), m, a, true, false).map(|(e, r)| (e, t(r)));
+        (to(true), to(false))
+    }
+
+    #[test]
+    fn inner_edges_have_a_wide_band_that_needs_a_rest() {
+        let mons = [PRI, POR];
+        let right = Some((Edge::Right, (1920, 0, 3840, 2076)));
+        let left = Some((Edge::Top, (3840, -196, 5280, 1084)));
+        assert_eq!(both(&mons, p(3827, 900)), (None, None));
+        assert_eq!(both(&mons, p(3828, 900)), (right, None));
+        assert_eq!(both(&mons, p(3839, 900)), (right, None));
+        assert_eq!(both(&mons, p(3840, 900)), (left, None));
+        assert_eq!(both(&mons, p(3851, 900)), (left, None));
+        assert_eq!(both(&mons, p(3852, 900)), (None, None));
+        // the outer edges stay as they were: 2 px, at once
+        assert_eq!(both(&mons, p(1, 900)).1, Some((Edge::Left, (0, 0, 1920, 2076))));
+        assert_eq!(both(&mons, p(2, 900)), (None, None));
+        assert_eq!(both(&mons, p(5277, 900)), (None, None));
+        assert_eq!(both(&mons, p(5278, 900)).1, Some((Edge::Top, (3840, -196, 5280, 1084))));
+        // the top edge keeps maximizing without a rest right up to the shared corner, which takes a quarter after one
+        assert_eq!(both(&mons, p(3835, 0)), (Some((Edge::TopRight, (1920, 0, 3840, 1038))), Some((Edge::Max, (0, 0, 3840, 2076)))));
+    }
+
+    #[test]
+    fn an_edge_is_shared_only_as_far_as_the_neighbour_reaches() {
+        // the portrait monitor is taller than the primary: above y 0 and below y 2159 its left edge stops the pointer
+        let mons = [PRI, POR];
+        let left = Some((Edge::Top, (3840, -196, 5280, 1084)));
+        let low = Some((Edge::Bottom, (3840, 1084, 5280, 2364)));
+        assert_eq!(both(&mons, p(3840, -100)), (left, left));
+        assert_eq!(both(&mons, p(3845, -100)), (None, None));
+        assert_eq!(both(&mons, p(3845, 0)), (left, None));
+        assert_eq!(both(&mons, p(3845, 2159)), (low, None));
+        assert_eq!(both(&mons, p(3845, 2160)), (None, None));
+        assert_eq!(both(&mons, p(3841, 2160)), (low, low));
+        // stacked monitors share no side edge
+        let below = (RECT { left: 0, top: 2160, right: 1920, bottom: 3240 }, RECT { left: 0, top: 2160, right: 1920, bottom: 3240 });
+        assert_eq!(both(&[PRI, below], p(3835, 900)), (None, None));
+        assert_eq!(both(&[PRI, below], p(1919, 2500)).1, Some((Edge::Right, (960, 2160, 1920, 3240))));
+    }
+
+    #[test]
+    fn the_middle_of_three_monitors_has_two_inner_edges() {
+        let mon = |l, r| (RECT { left: l, top: 0, right: r, bottom: 1080 }, RECT { left: l, top: 0, right: r, bottom: 1040 });
+        let mons = [mon(0, 1920), mon(-1920, 0), mon(1920, 3840)];
+        assert_eq!(both(&mons, p(5, 500)), (Some((Edge::Left, (0, 0, 960, 1040))), None));
+        assert_eq!(both(&mons, p(1915, 500)), (Some((Edge::Right, (960, 0, 1920, 1040))), None));
+        assert_eq!(both(&mons, p(-5, 500)), (Some((Edge::Right, (-960, 0, 0, 1040))), None));
+        assert_eq!(both(&mons, p(1925, 500)), (Some((Edge::Left, (1920, 0, 2880, 1040))), None));
+        assert_eq!(both(&mons, p(-1920, 500)).1, Some((Edge::Left, (-1920, 0, -960, 1040))));
+    }
+
+    #[test]
+    fn a_drop_on_a_shared_edge_snaps_only_after_the_rest() {
+        let (m, a) = PRI;
+        let (rested, plain) = (decide(p(3839, 900), m, a, true, false), None);
+        let drop = |d: &Dwell, r, now| drop_target(d, r, plain, now).map(|(e, _)| e);
+        let mut d = Dwell::default();
+        assert_eq!(drop(&d, rested, 1000), None);
+        tick(&mut d, rested, 1000);
+        assert_eq!(drop(&d, rested, 1000 + DWELL_MS - 1), None);
+        assert_eq!(drop(&d, rested, 1000 + DWELL_MS), Some(Edge::Right));
+        // gone from the band, or on another target, by the time of the drop
+        assert_eq!(drop(&d, None, 1000 + DWELL_MS), None);
+        assert_eq!(drop(&d, decide(p(0, 900), m, a, true, false), 1000 + DWELL_MS), None);
+        // an outer edge needs no rest
+        let left = decide(p(0, 900), m, a, true, false);
+        assert_eq!(drop_target(&Dwell::default(), left, left, 0).map(|(e, _)| e), Some(Edge::Left));
+    }
+
+    #[test]
+    fn a_resize_is_told_from_a_move() {
+        let from = (100, 100, 900, 700);
+        assert!(resized(from, (100, 100, 1910, 700))); // right edge
+        assert!(resized(from, (5, 100, 900, 700))); // left edge
+        assert!(resized(from, (5, 40, 900, 700))); // top left corner
+        assert!(!resized(from, from));
+        assert!(!resized(from, (1500, 100, 2300, 700))); // moved along a row
+        assert!(!resized(from, (3000, 160, 3640, 640))); // moved to a monitor with a smaller scale
     }
 
     #[test]
@@ -259,14 +403,14 @@ mod tests {
         let mixed = [PRI, POR_SYS];
         assert_eq!(at(&mixed, p(3840, 900)), Some((Edge::Right, (1920, 0, 3840, 2076))));
         let physical = [PRI, POR];
-        assert_eq!(at(&physical, p(3840, 900)), Some((Edge::Left, (3840, -196, 4560, 2364))));
+        assert_eq!(at(&physical, p(3840, 900)), Some((Edge::Top, (3840, -196, 5280, 1084))));
         // and the drop lands where today's system-aware drop put it: its target, scaled back by 120/144, is the same
         // half within a pixel
         let (_, old) = at(&mixed, p(4608, 900)).unwrap();
-        assert_eq!(old, (4608, -235, 5472, 2837));
+        assert_eq!(old, (4608, -235, 6336, 1301));
         let back = |v: i32| (v as f64 * 120.0 / 144.0).round() as i32;
         let (l, tp, rt, b) = (back(old.0), back(old.1), back(old.2), back(old.3));
-        let new = (3840, -196, 4560, 2364);
+        let new = (3840, -196, 5280, 1084);
         assert!((l - new.0).abs() <= 1 && (tp - new.1).abs() <= 1 && (rt - new.2).abs() <= 1 && (b - new.3).abs() <= 1, "{:?}", (l, tp, rt, b));
     }
 

@@ -14,7 +14,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 const WAIT: std::time::Duration = std::time::Duration::from_millis(60);
 
 /// What the reader sends back in `WM_ROWS`.
-pub(crate) enum Answer { Opened(Opened), Changed(Changed) }
+pub(crate) enum Answer { Opened(Opened), Changed(Changed), Recent(finding::Recent) }
 
 /// The rows of a folder the user goes to; None = unreadable. `tab`: the closed tab that comes back with them.
 pub(crate) struct Opened { request: u32, trail: bool, tab: Option<Closed>, dir: PathBuf, seen: Option<std::time::SystemTime>, sort: (usize, bool), rows: Option<Vec<Row>> }
@@ -48,7 +48,7 @@ pub(crate) fn go(h: HWND, dir: PathBuf) {
 pub(crate) fn reopen(h: HWND, closed: Closed) {
     let dir = folder_path::normalize(closed.tab.dir.clone());
     if this_pc(&dir) || sh::is_portable(&dir) { // read on the UI thread only
-        let (request, sort) = (wm::NETWORK_NAV.bump(), folders::sort_of(&dir));
+        let (request, sort) = (wm::NETWORK_NAV.bump(), folders::for_dir(&dir).0);
         let rows = rows_sorted(&dir, sort);
         return opened(h, Opened { request, trail: false, tab: Some(closed), dir, seen: None, sort, rows });
     }
@@ -60,7 +60,7 @@ fn read(h: HWND, trail: bool, tab: Option<Closed>, dir: PathBuf) -> Result<(), (
     let (request, hw) = (wm::NETWORK_NAV.bump(), h as isize);
     let (tx, rx) = sync_channel(0);
     let started = std::thread::Builder::new().spawn(move || {
-        let (seen, sort) = (changed_at(&dir), folders::sort_of(&dir)); // the time before the rows: a change in between is not missed
+        let (seen, sort) = (changed_at(&dir), folders::for_dir(&dir).0); // the time before the rows: a change in between is not missed
         let rows = rows_sorted(&dir, sort);
         hand_over(tx, Opened { request, trail, tab, dir, seen, sort, rows }, |o| _ = wm::ROWS.post(hw, Answer::Opened(o)));
     });
@@ -69,7 +69,7 @@ fn read(h: HWND, trail: bool, tab: Option<Closed>, dir: PathBuf) -> Result<(), (
 }
 
 pub(crate) fn answered(h: HWND, a: Answer) {
-    match a { Answer::Opened(o) => opened(h, o), Answer::Changed(c) => unsafe { changed(h, c) } }
+    match a { Answer::Opened(o) => opened(h, o), Answer::Changed(c) => unsafe { changed(h, c) }, Answer::Recent(r) => finding::recent_answered(h, r) }
 }
 
 fn opened(h: HWND, o: Opened) {

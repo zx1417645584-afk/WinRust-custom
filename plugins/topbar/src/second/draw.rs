@@ -5,6 +5,9 @@ use super::HOT;
 use super::layout::*;
 
 pub(super) unsafe fn paint(hwnd: HWND) {
+    if crate::mac_dock() {
+        return dock::paint(hwnd);
+    }
     let mut ps: PAINTSTRUCT = zeroed();
     let wdc = BeginPaint(hwnd, &mut ps);
     let mut cr: RECT = zeroed();
@@ -24,6 +27,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         EndPaint(hwnd, &ps);
         return;
     }
+    let _pm = winrust_common::dwrite::premultiplied_scope(per_pixel); // as the main bar: `present` reads the alpha
     SetBkMode(dc, TRANSPARENT as i32);
     let [f_txt, f_small, _, f_bold] = bar_fonts();
     let of = SelectObject(dc, f_txt);

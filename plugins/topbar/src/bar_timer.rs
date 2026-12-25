@@ -30,7 +30,7 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
                 let cx = tip_cx(&bar_layout(hwnd), h);
                 show_tip(if h >= 0 { mac::label(h) } else { tip_text(h) }, cx, false);
                 if h >= 1 {
-                    SetTimer(hwnd, 42, 900, None);
+                    SetTimer(hwnd, 42, bar_input::hover_ms(opt(Opt::PreviewDelay), true).1, None);
                 }
             }
         }
@@ -143,22 +143,14 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
                 if HOT.get() == CPU_METER && IsWindowVisible(TIPWND.get()) != 0 {
                     show_tip(widgets::cpu_tip(), tip_cx(&bar_layout(hwnd), CPU_METER), false);
                 }
-                // a mod's widget text changed (a file date check, once a second); this tick may run on another window.
-                // Only that strip is repainted: a pill keeps its width, so nothing else on the bar has to move (#466)
-                let bar = BAR.load(Relaxed) as HWND;
-                let l = bar_layout(bar);
-                let mut cr: RECT = zeroed();
-                GetClientRect(bar, &mut cr);
-                let strip = RECT { left: (l.wid.0 - sc(4)).max(0), top: 0, right: (l.wid.1 + sc(4)).min(cr.right), bottom: cr.bottom };
-                if strip.right > strip.left {
-                    InvalidateRect(bar, &strip, 0);
-                }
+                invalidate_widgets(BAR.load(Relaxed) as HWND); // this tick may run on another window
             }
             if TICK.get().is_multiple_of(5) {
                 refresh_windows(); // safety net for a window event the hook did not report
             }
             if TICK.get().is_multiple_of(30) {
                 i18n::shortcuts::reload(); // a safety net for a missed broadcast, kept off the hook thread
+                quiet::reload(); // the same
             }
             fs_update(hwnd); // style switches (auto-hide, dock) take effect without a window event
             keep_in_place(hwnd);

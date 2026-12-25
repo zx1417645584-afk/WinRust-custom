@@ -162,7 +162,7 @@ pub(super) fn bar_h() -> i32 {
         return mac::bar_height();
     }
     let d = [-6, 0, 8, -12][i18n::style::bar_size() as usize % 4]; // small / normal / large / very small
-    if vert() { sc(60 + d) } else { sc(BAR_H + d) }
+    if vert() { sc(fit::side_width(d, side_titles())) } else { sc(BAR_H + d) }
 }
 
 pub(super) fn lang_slot() -> i32 {
@@ -174,6 +174,11 @@ pub(super) fn lang_slot() -> i32 {
     if !vert() && !has_icon() && LANG_LABEL.with_borrow(|s| s.chars().count() == 1) { 28 } else { SYS_LANG }
 }
 
+/// The network icon's slot, 0 when it is hidden (topbar-no-network.txt).
+pub(super) fn net_slot() -> i32 {
+    if opt(Opt::NoNet) != 0 { 0 } else { SYS_WIFI }
+}
+
 /// The width of the right group: exactly what paint() draws at those offsets. A wider slot was a hole between the
 /// volume icon and the clock (and a click on empty space opened the battery panel).
 pub(super) fn sys_w() -> i32 {
@@ -181,7 +186,7 @@ pub(super) fn sys_w() -> i32 {
         return unsafe { mac::status().0.w }; // the Oxid dock lays the group out by its symbols' ink
     }
     let devs = if vert() { 0 } else { SYS_DEV * devbat::list().len() as i32 }; // the side bar is too narrow for them
-    sc(lang_slot() + SYS_WIFI + SYS_VOL + SYS_END + devs + if BAT.get().0 >= 0 { SYS_BAT } else { 0 })
+    sc(lang_slot() + net_slot() + SYS_VOL + SYS_END + devs + if BAT.get().0 >= 0 { SYS_BAT } else { 0 })
 }
 
 /// Width and height of `s` in the font `f` of `dc`.
@@ -193,6 +198,9 @@ pub(super) unsafe fn text_size(dc: HDC, f: HFONT, s: &str) -> (i32, i32) {
 /// The clock cell: the wider of the time and the date in the bar's own fonts (the ones it paints them with), with the
 /// same air on both sides, so a narrow clock ("9:05") and a wide date sit the same in it.
 pub(super) fn clock_w() -> i32 {
+    if second::hides().clock {
+        return 0;
+    }
     clock_width_for(mac_dock())
 }
 

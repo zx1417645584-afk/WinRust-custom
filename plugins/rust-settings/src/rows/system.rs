@@ -32,15 +32,20 @@ pub(crate) fn apps_rows(apps: &[ext::App], query: &str, by_date: bool) -> Vec<Ro
     rows
 }
 
+/// What Windows Update is doing or has found, in a few words.
+pub(crate) fn wu_status(s: &wu::State) -> String {
+    match (&s.busy, &s.found) {
+        (Some(b), _) => b.clone(),
+        (_, None) => t!("Ещё не проверялось", "Not checked yet", ja: "まだ確認していません", pt: "Ainda não verificado", zh: "尚未检查", es: "Aún sin comprobar", de: "Noch nicht geprüft", fr: "Pas encore vérifié", tr: "Henüz kontrol edilmedi", tw: "尚未檢查", uk: "Ще не перевірялося").into(),
+        (_, Some(f)) if wu::available(f) == 0 => t!("Всё установлено", "Up to date", ja: "最新の状態です", pt: "Atualizado", zh: "已是最新", es: "Al día", de: "Auf dem neuesten Stand", fr: "À jour", tr: "Güncel", tw: "已是最新狀態", uk: "Усе встановлено").into(),
+        (_, Some(f)) => tf!("Доступно обновлений: {}", "Updates available: {}", ja: "利用可能な更新プログラム: {}", pt: "Atualizações disponíveis: {}", zh: "可用更新：{}", es: "Actualizaciones disponibles: {}", de: "Verfügbare Updates: {}", fr: "Mises à jour disponibles\u{00a0}: {}", tr: "Mevcut güncellemeler: {}", tw: "有可用更新：{}", uk: "Доступно оновлень: {}", wu::available(f)),
+    }
+}
+
 pub(crate) fn wu_rows() -> Vec<Row> {
     let s = wu::state();
     let found = s.found.clone().unwrap_or_default();
-    let status = match (&s.busy, &s.found) {
-        (Some(b), _) => b.clone(),
-        (_, None) => t!("Ещё не проверялось", "Not checked yet", ja: "まだ確認していません", pt: "Ainda não verificado", zh: "尚未检查", es: "Aún sin comprobar", de: "Noch nicht geprüft", fr: "Pas encore vérifié", tr: "Henüz kontrol edilmedi", tw: "尚未檢查", uk: "Ще не перевірялося").into(),
-        (_, Some(_)) if wu::available(&found) == 0 => t!("Всё установлено", "Up to date", ja: "最新の状態です", pt: "Atualizado", zh: "已是最新", es: "Al día", de: "Auf dem neuesten Stand", fr: "À jour", tr: "Güncel", tw: "已是最新狀態", uk: "Усе встановлено").into(),
-        (_, Some(_)) => tf!("Доступно обновлений: {}", "Updates available: {}", ja: "利用可能な更新プログラム: {}", pt: "Atualizações disponíveis: {}", zh: "可用更新：{}", es: "Actualizaciones disponibles: {}", de: "Verfügbare Updates: {}", fr: "Mises à jour disponibles\u{00a0}: {}", tr: "Mevcut güncellemeler: {}", tw: "有可用更新：{}", uk: "Доступно оновлень: {}", wu::available(&found)),
-    };
+    let status = wu_status(&s);
     let mut rows = vec![Row::Header(t!("Центр обновления Windows", "Windows Update", ja: "Windows Update", pt: "Windows Update", zh: "Windows 更新", es: "Windows Update", tw: "Windows Update", uk: "Центр оновлення Windows").into()), Row::Info(t!("Состояние", "Status", ja: "状態", pt: "Status", zh: "状态", es: "Estado", fr: "État", tr: "Durum", tw: "狀態", uk: "Стан").into(), status)];
     if !s.note.is_empty() {
         rows.push(Row::Info(t!("Результат", "Result", ja: "結果", pt: "Resultado", zh: "结果", es: "Resultado", de: "Ergebnis", fr: "Résultat", tr: "Sonuç", tw: "結果", uk: "Результат").into(), s.note.clone()));
@@ -132,7 +137,10 @@ pub(crate) fn dynamic(page: usize, apps: &mut Option<Vec<ext::App>>) -> Option<V
         NET_PAGE => Some(network_rows()),
         BT_PAGE => Some(bt_rows()),
         APPS_PAGE => {
-            let list = apps.get_or_insert_with(ext::programs);
+            if let Some(list) = ext::take_programs() { *apps = Some(list); }
+            let Some(list) = apps else {
+                return Some(vec![Row::Header(t!("Загрузка…", "Loading…", ja: "読み込み中…", pt: "Carregando…", zh: "正在加载…", es: "Cargando…", de: "Wird geladen …", fr: "Chargement…", tr: "Yükleniyor…", tw: "載入中…", ko: "불러오는 중…", uk: "Завантаження…").into())]);
+            };
             Some(APP.with_borrow(|a| apps_rows(list, &a.app_query, BY_DATE.load(std::sync::atomic::Ordering::Relaxed))))
         }
         WU_PAGE => Some(wu_rows()),
@@ -144,4 +152,3 @@ pub(crate) fn dynamic(page: usize, apps: &mut Option<Vec<ext::App>>) -> Option<V
         _ => None,
     }
 }
-

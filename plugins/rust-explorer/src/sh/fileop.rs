@@ -1,5 +1,6 @@
 use std::{ffi::c_void, os::windows::ffi::OsStrExt, path::{Path, PathBuf}};
 use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::RegisterClipboardFormatW, Ole::*, SystemServices::MODIFIERKEYS_FLAGS}, UI::Shell::*}};
+use winrust_common::t;
 use super::{Op, Outcome, DeleteResult, Deleted, DeleteSink, failed, finish, perform, is_portable, portable::ITEMS, clip::{Pidls, preferred_drop_effect}, rename_sink::{self, RenameSink, Report}};
 
 pub(super) fn wide(p: &PathBuf) -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() }
@@ -8,6 +9,7 @@ pub(super) fn wide(p: &PathBuf) -> Vec<u16> { p.as_os_str().encode_wide().chain(
 pub(super) fn item(p: &PathBuf) -> Result<IShellItem> {
     match ITEMS.with_borrow(|m| m.get(p).cloned()) {
         Some(it) => Ok(it),
+        None if crate::exact::beyond_shell(p) => Err(Error::new(E_INVALIDARG, t!("Имя кончается точкой или пробелом либо зарезервировано, и Windows не может работать с этим файлом. Переименуйте его (F2) или удалите насовсем (Shift+Delete).", "The name ends in a dot or a space, or is reserved, and Windows cannot work with this file. Rename it (F2) or delete it for good (Shift+Delete).", ja: "名前の末尾がピリオドか空白、または予約名のため、Windows はこのファイルを扱えません。名前を変更する (F2) か、完全に削除 (Shift+Delete) してください。", pt: "O nome termina com ponto ou espaço, ou é reservado, e o Windows não consegue usar este arquivo. Renomeie-o (F2) ou exclua-o definitivamente (Shift+Delete).", zh: "名称以句点或空格结尾，或为保留名称，Windows 无法处理此文件。请重命名 (F2) 或永久删除 (Shift+Delete)。", es: "El nombre termina en punto o espacio, o está reservado, y Windows no puede usar este archivo. Cámbiale el nombre (F2) o elimínalo definitivamente (Shift+Supr).", de: "Der Name endet mit einem Punkt oder Leerzeichen oder ist reserviert; Windows kann mit dieser Datei nicht arbeiten. Benennen Sie sie um (F2) oder löschen Sie sie endgültig (Umschalt+Entf).", fr: "Le nom se termine par un point ou une espace, ou il est réservé : Windows ne peut pas utiliser ce fichier. Renommez-le (F2) ou supprimez-le définitivement (Maj+Suppr).", tr: "Ad nokta veya boşlukla bitiyor ya da ayrılmış; Windows bu dosyayla çalışamaz. Yeniden adlandırın (F2) veya kalıcı olarak silin (Shift+Delete).", tw: "名稱以句點或空格結尾，或為保留名稱，Windows 無法處理此檔案。請重新命名 (F2) 或永久刪除 (Shift+Delete)。", uk: "Ім’я закінчується крапкою чи пробілом або зарезервоване, і Windows не може працювати з цим файлом. Перейменуйте його (F2) або видаліть назавжди (Shift+Delete)."))),
         None => unsafe { SHCreateItemFromParsingName(PCWSTR(wide(p).as_ptr()), None) },
     }
 }
@@ -212,15 +214,17 @@ pub fn copy_as(h: *mut c_void, from: &Path, to: &Path) -> Outcome {
 }
 
 /// Delete to the Recycle Bin with a progress sink, so the undo record knows exactly which items succeeded and
-/// where the shell put them without scanning every drive twice.
-pub fn delete_recycle(h: *mut c_void, from: &PathBuf, job: std::sync::Arc<crate::jobs::Progress>) -> DeleteResult {
+/// where the shell put them without scanning every drive twice. `asked`: the user agreed in our own box already.
+pub fn delete_recycle(h: *mut c_void, from: &PathBuf, asked: bool, job: std::sync::Arc<crate::jobs::Progress>) -> DeleteResult {
     let items = std::sync::Arc::new(std::sync::Mutex::new(Deleted::default()));
     unsafe {
         let run = || -> Result<IFileOperation> {
             let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             fo.SetOwnerWindow(HWND(h))?;
             // The job owns errors and progress, but never approves elevation or permanent deletion.
-            fo.SetOperationFlags(FOF_ALLOWUNDO | FOF_SILENT | FOF_NOERRORUI | FOFX_EARLYFAILURE | FOFX_SHOWELEVATIONPROMPT)?;
+            // After our own question the shell keeps only its warning about what cannot be recycled.
+            let quiet = if asked { FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING } else { FILEOPERATION_FLAGS(0) };
+            fo.SetOperationFlags(FOF_ALLOWUNDO | FOF_SILENT | FOF_NOERRORUI | FOFX_EARLYFAILURE | FOFX_SHOWELEVATIONPROMPT | quiet)?;
             fo.DeleteItem(&item(from)?, None)?;
             let sink: IFileOperationProgressSink = DeleteSink { items: items.clone(), job }.into();
             let cookie = fo.Advise(&sink)?;
@@ -250,6 +254,12 @@ pub fn delete_recycle(h: *mut c_void, from: &PathBuf, job: std::sync::Arc<crate:
 pub fn rename(h: *mut c_void, from: &PathBuf, new: &str) -> (Outcome, Option<String>) { rename_with(h, from, new, FOF_ALLOWUNDO) }
 
 pub(super) fn rename_with(h: *mut c_void, from: &PathBuf, new: &str, flags: FILEOPERATION_FLAGS) -> (Outcome, Option<String>) {
+    if crate::exact::beyond_shell(from) {
+        return match crate::exact::rename_in_place(from, new) {
+            Ok(()) => (Outcome::Done, Some(new.to_string())),
+            Err(e) => (Outcome::Failed(e.to_string()), None),
+        };
+    }
     let report = Report::default();
     let sink: IFileOperationProgressSink = RenameSink(report.clone()).into();
     unsafe {

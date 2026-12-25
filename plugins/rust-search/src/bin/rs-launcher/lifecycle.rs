@@ -130,13 +130,15 @@ pub(crate) unsafe fn show(h: HWND, run: bool) {
     SetWindowPos(h, HWND_TOPMOST, x, y + slide, w, hgt, SWP_SHOWWINDOW);
     winrust_common::fg::force(h); // a plain SetForegroundWindow may be refused: the card shows, typing goes elsewhere (#72)
     place_ime(h); // before the first keystroke: an IME turned on inside the card must not fall back to (0, 0)
+    KillTimer(h, T_DEACTIVATE); // a re-check left over from an earlier open must not close this card
     SetTimer(h, T_CARET, 530, None);
     start_anim(h);
     check_recent(h);
     if run { refresh_programs(h); } else if st(|s| !s.text.is_empty()) { refresh(h); }
+    mods_rt::search_card(!run);
 }
-
 pub(crate) unsafe fn hide(h: HWND) {
+    KillTimer(h, T_DEACTIVATE); // the card closes on its own now: a pending re-check must not hide it again
     QUERY_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst); // stops a content search nobody waits for
     content::release(); // the cache is hundreds of MB: not kept while the card is hidden
     st(|s| {
@@ -145,6 +147,7 @@ pub(crate) unsafe fn hide(h: HWND) {
         s.edit.drag = false;
     });
     start_anim(h);
+    mods_rt::search_card(false);
 }
 
 pub(crate) fn ease(v: &mut f32, target: f32, k: f32, eps: f32, moving: &mut bool) {
@@ -224,6 +227,7 @@ pub(crate) unsafe fn refresh(h: HWND) {
         // Calculator) have no file whose name is the app's, so only the Apps folder finds them. Among equally good
         // matches the ones launched more often (here or from Start) lead. A pinned one leads them all.
         let catalog = winrust_common::apps::catalog(); // read before the counts are held: the first read takes a second
+        winrust_common::apps::drop_gone(&mut found);
         let apps = winrust_common::usage::with(|used| winrust_common::apps::app_rows_by(&mut found, &catalog, &q, |n| used.get(n).copied().unwrap_or(0)));
         let (pinned_apps, apps): (Vec<String>, Vec<String>) = apps.into_iter().partition(|p| winrust_common::search::is_pinned(&pins, p));
         res.extend(pinned_apps);

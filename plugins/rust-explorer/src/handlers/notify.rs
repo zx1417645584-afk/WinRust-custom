@@ -42,7 +42,7 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                     }
                     if r.hdr { if it.mask & LVIF_IMAGE != 0 { it.iImage = I_IMAGENONE; } return None; }
                     // the thumbnail view's own drawing dims a cut file's picture (LVIS_CUT); the details rows are painted by hand (ui.rs)
-                    if it.mask & LVIF_STATE != 0 && it.stateMask & LVIS_CUT != 0 && !drives && clipcue::state(&dir.join(&r.name)) == clipcue::CUT { it.state |= LVIS_CUT; }
+                    if it.mask & LVIF_STATE != 0 && it.stateMask & LVIS_CUT != 0 && !drives && clipcue::state(&crate::exact::row_path(dir, &r.name)) == clipcue::CUT { it.state |= LVIS_CUT; }
                     if it.mask & LVIF_IMAGE != 0 && *thumbs && !drives && !viewmode::small() {
                         if r.thumb < 0 { look_soon(list, i); }
                         ask_picture(dir, r, i);
@@ -94,7 +94,7 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                 // single-click mode: Ctrl / Shift clicks (2 | 4) only extend the selection
                 if !desk() && a.uKeyFlags & 6 != 0 && single_click() { return 0; }
                 let i = a.iItem;
-                let hit = ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| !r.hdr).map(|r| (st.dir.join(&r.name), r.dir)));
+                let hit = ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| !r.hdr).map(|r| (crate::exact::row_path(&st.dir, &r.name), r.dir)));
                 if let Some((p, is_dir)) = hit { activate(h, p, is_dir); }
             }
             NM_CLICK | NM_DBLCLK if nm.hwndFrom == list && !desk() => {
@@ -123,7 +123,7 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                 let asc = if SORT_COL.load(Relaxed) == c { !SORT_ASC.load(Relaxed) } else { true };
                 SORT_COL.store(c, Relaxed);
                 SORT_ASC.store(asc, Relaxed);
-                if !desk() && !ui::searching() { folders::remember_sort(&cur_dir()); }
+                if !desk() && !ui::searching() { folders::remember_sort(h, &cur_dir()); }
                 let n = ST.with_borrow_mut(|st| sort_and_regroup(st, c, asc));
                 ui::measure_columns(list, true); // the sort arrow moved: keep the widths the user set, widen if the arrow needs it
                 // a new era would also stop a search still streaming in; its list has no pictures to drop

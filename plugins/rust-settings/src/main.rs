@@ -1,15 +1,15 @@
 #![windows_subsystem = "windows"]
 // rust-settings [page]   A small Settings window that does not need Explorer or the Store Settings app.
 // Pages: Display (resolution, refresh rate, scale, orientation, HDR, night light, arrangement of several displays by dragging), Sound (output/input
-// device, volume, mute, volume per app), Power & storage (battery, power plan, drives with the disk model and SSD/HDD, disk cleanup), Network (adapters, Wi-Fi on every adapter:
+// device, volume, mute, volume per app), Power & storage (battery, power plan and mode, drives with the disk model and SSD/HDD, disk cleanup), Network (adapters, Wi-Fi on every adapter:
 // radio, connect with a password or 802.1X user name/password, hidden networks, disconnect/forget on right click; mobile hotspot; VPN; proxy), Bluetooth (radio,
 // airplane mode, paired and nearby devices), Apps (installed programs, uninstall), Default apps (WinRust Notepad, WinRust
 // Player, Photo Viewer and the wintools redirects: which file types and programs already open with them, links to Windows'
 // Default apps page), Windows Update (check, install), Personalization, Right-click menu, Security, Shortcuts, About.
-// Without `page` (or with a bare ms-settings:, Win+I) it opens the home grid of pages. `page` is a name or an ms-settings: address;
-// anything unknown opens the first page. Esc goes back to the grid and closes from it, Up/Down change the page.
+// Without `page` (or with a bare ms-settings:, Win+I) it opens the overview (overview.rs). `page` is a name or an ms-settings: address;
+// anything unknown opens the first page. Esc goes back to the overview and closes from it, Up/Down change the page, Ctrl+K searches.
 // A new resolution or refresh rate is temporary until confirmed: Enter keeps it, Esc or 15 s without a key goes back.
-// Safety: only documented Win32/WinRT calls (the one undocumented piece is the default-device switch of the sound panel, see audio.rs);
+// Safety: only documented Win32/WinRT calls (undocumented are the default-device switch of the sound panel, see audio.rs, and the power mode, see common power_mode.rs);
 // written are the HKCU values in `pages()`, the desktop color and a picture of it in Pictures\Wallpapers, the proxy values, the display mode and layout, the audio volume/mute/default device,
 // Wi-Fi profiles through the WLAN API (a password typed here goes only into the profile Windows stores), the night-light setting;
 // started: a program's own uninstaller after a second click, this exe again for the night-light filter, and on the Security page
@@ -19,21 +19,30 @@
 // shortcut: night light is a colour filter of our own (a gamma ramp kept by a helper process), not Windows' schedule-driven one (an undocumented per-build blob).
 #[macro_use]
 extern crate winrust_common;
-mod glyphs;
 mod handlers;
-mod home;
 use handlers::*;
 mod audio;
+mod bright;
 mod bt;
+mod chrome;
 mod default_apps;
 mod disk;
 mod display;
+mod events;
+use events::*;
 mod ext;
+mod fields;
+use fields::*;
+mod find;
 mod frame;
+mod fx;
+mod glass;
 mod hotspot;
 mod menu;
 mod net;
+mod overview;
 mod power;
+mod power_mode;
 mod sys;
 mod wall;
 mod wifi;
@@ -43,7 +52,7 @@ mod live;
 mod look;
 mod rows;
 mod security;
-mod scrollbar;
+mod sidebar;
 mod draw;
 mod input;
 mod prompts;
@@ -76,7 +85,7 @@ use windows_sys::Win32::{
 };
 
 
-/// The page index a CLI argument selects, or None for the home grid (no arg, blank, or bare `ms-settings:` in any case).
+/// The page index a CLI argument selects, or None for the overview (no arg, blank, or bare `ms-settings:` in any case).
 fn start_page(arg: Option<&str>) -> Option<usize> {
     let a = arg?.trim();
     (!a.is_empty() && !a.eq_ignore_ascii_case("ms-settings:")).then(|| page_for(a))
@@ -84,7 +93,7 @@ fn start_page(arg: Option<&str>) -> Option<usize> {
 
 fn main() {
     winrust_common::crash::log_panics("rust-settings");
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = winrust_common::launch::args().collect();
     if args.get(1).map(String::as_str) == Some("--sec") {
         std::process::exit(security::run_cli(&args[2..])); // elevated helper for system security writes
     }
@@ -146,15 +155,20 @@ fn main() {
         let apply_ver = arg1.and_then(winrust_common::install::parse_apply_uri);
         let (pg, lay) = (pages(), display::layout()); // read before the borrow: COM calls inside can run the window procedure
         APP.with_borrow_mut(|a| (a.pages, a.page, a.dpi, a.layout) = (pg, start.unwrap_or(0), dpi, lay));
+        APP.with_borrow_mut(|a| a.home = start.is_none());
+        overview::read_display();
         refresh_fonts();
         let inst = GetModuleHandleW(null());
         let wc = WNDCLASSW { style: 0, lpfnWndProc: Some(proc), cbClsExtra: 0, cbWndExtra: 0, hInstance: inst, hIcon: LoadIconW(inst, 1 as _), hCursor: LoadCursorW(null_mut(), IDC_ARROW), hbrBackground: null_mut(), lpszMenuName: null(), lpszClassName: class.as_ptr() };
         RegisterClassW(&wc);
-        let p = winrust_common::place::centered(940 * dpi / 96, 620 * dpi / 96);
-        let hwnd = CreateWindowExW(0, class.as_ptr(), wide(t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定", uk: "Параметри")).as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_VSCROLL, p.x, p.y, p.w, p.h, null_mut(), null_mut(), inst, null());
+        let p = winrust_common::place::centered(1010 * dpi / 96, 740 * dpi / 96);
+        let hwnd = CreateWindowExW(0, class.as_ptr(), wide(t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定", uk: "Параметри")).as_ptr(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, p.x, p.y, p.w, p.h, null_mut(), null_mut(), inst, null());
         frame(hwnd);
         winrust_common::icons::apply(hwnd, 1);
         MAIN.store(hwnd as isize, std::sync::atomic::Ordering::Relaxed);
+        bright::refresh(ping);
+        // SWP_FRAMECHANGED: Windows asks for the client area again, only then it takes the caption's place
+        SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
         wifi::watch(hwnd);
         if let Some(ver) = apply_ver {
             let already = winrust_common::install::installed_version()
@@ -165,13 +179,10 @@ fn main() {
                 run_winrust_apply(ver);
             }
         }
-        LIST_LAYOUT.set(sys::dword(HKEY_CURRENT_USER, SETTINGS_KEY, LIST_LAYOUT_VAL).unwrap_or(0) != 0);
+        overview::refresh();
+        bt::refresh(ping);
         if let Some(page) = start {
             goto(hwnd, page); // reads the page fresh and starts what it needs (a Wi-Fi scan, the Bluetooth lists)
-        } else if is_list_layout() {
-            goto(hwnd, 0);
-        } else {
-            APP.with_borrow_mut(|a| a.home = true);
         }
         SetTimer(hwnd, 2, 4000, None);
         let mut m: MSG = std::mem::zeroed();
@@ -223,10 +234,10 @@ mod tests {
     #[test]
     fn search_stays_in_the_title_area_at_different_scales() {
         for dpi in [96, 120, 144, 192] {
-            for width in [560, 720, 940, 1600] {
+            for width in [680, 720, 940, 1600] {
                 let cw = width * dpi / 96;
                 let (r, e) = search_rect(cw, dpi);
-                assert!(r.left > col(cw, dpi).0 && r.right <= cw && r.bottom < (ROWS_TOP - 8) * dpi / 96);
+                assert!(r.left > col(cw, dpi).0 && r.right <= cw && r.bottom <= HEAD * dpi / 96);
                 assert!(r.left < e.left && e.left < e.right && e.right < r.right && r.top < e.top && e.bottom < r.bottom);
             }
         }
@@ -297,35 +308,5 @@ mod tests {
         assert_eq!((page_for("ms-settings:powersleep"), page_for("ms-settings:storagesense")), (2, 2));
         assert_eq!((start_page(None), start_page(Some("")), start_page(Some("  ")), start_page(Some("ms-settings:")), start_page(Some(" MS-Settings: "))), (None, None, None, None, None));
         assert_eq!((start_page(Some("ms-settings:display")), start_page(Some("sound"))), (Some(0), Some(1)));
-    }
-
-    #[test]
-    fn list_layout_geometry_stays_inside_sidebar_and_shifts_content_column() {
-        for dpi in [96, 120, 144, 192] {
-            let cw = 940 * dpi / 96;
-            let side = SIDE * dpi / 96;
-            LIST_LAYOUT.set(false);
-            let (gl, gr) = col(cw, dpi);
-            LIST_LAYOUT.set(true);
-            let (ll, lr) = col(cw, dpi);
-            let (nl, nr) = col(side + 80 * dpi / 96, dpi);
-            LIST_LAYOUT.set(false);
-            assert!(gl < ll && ll >= side && lr <= cw && gr <= cw);
-            assert!(nl >= side && nr <= side + 80 * dpi / 96);
-
-            let t_list = layout_toggle_rect(cw, dpi, true, 0);
-            assert!(t_list.left >= 0 && t_list.right <= side && t_list.bottom < NAV_TOP * dpi / 96);
-            let t_grid = layout_toggle_rect(cw, dpi, false, 0);
-            let t_grid_scrolled = layout_toggle_rect(cw, dpi, false, 40 * dpi / 96);
-            assert!(t_grid.left > 0 && t_grid.right <= cw && t_grid.top >= 0);
-            assert_eq!(t_grid_scrolled.top, t_grid.top - 40 * dpi / 96);
-
-            assert_eq!(nav_row_at(0, dpi, 0, 14), None);
-            assert_eq!(nav_row_at(NAV_TOP * dpi / 96, dpi, 0, 14), Some(0));
-            assert_eq!(nav_row_at(NAV_TOP * dpi / 96, dpi, NAV_H, 14), Some(1));
-            assert_eq!(nav_row_at((NAV_TOP + NAV_H * 13) * dpi / 96, dpi, 0, 14), Some(13));
-            assert_eq!(nav_row_at((NAV_TOP + NAV_H * 14) * dpi / 96, dpi, 0, 14), None);
-            assert!(nav_max_scroll(14, 400) > 0 && nav_max_scroll(14, 700) == 0);
-        }
     }
 }

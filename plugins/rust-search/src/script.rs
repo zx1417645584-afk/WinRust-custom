@@ -58,8 +58,8 @@ struct Reg {
     expand: Vec<(String, FnPtr)>,
 }
 
-/// The events `on` knows, with the permission each needs.
-pub const EVENTS: &[(&str, &str)] = &[("window_opened", "windows"), ("window_focused", "windows"), ("battery", "system"), ("clipboard", "clipboard")];
+/// The events `on` knows, with the permission each needs (empty: none).
+pub const EVENTS: &[(&str, &str)] = &[("window_opened", "windows"), ("window_focused", "windows"), ("battery", "system"), ("clipboard", "clipboard"), ("search_opened", ""), ("search_closed", "")];
 
 pub struct Script {
     engine: Engine,
@@ -338,9 +338,13 @@ mod tests {
         }
     }
 
-    fn dir() -> PathBuf {
-        std::env::temp_dir().join(format!("winrust-script-test-{}", std::process::id()))
+    thread_local! { static DIR: Dir = Dir(std::env::temp_dir().join(format!("winrust-script-test-{}-{:?}", std::process::id(), std::thread::current().id()))); }
+    struct Dir(PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
     }
+    /// A folder of the running test, gone with its thread.
+    pub(super) fn dir() -> PathBuf { DIR.with(|d| d.0.clone()) }
     fn run(src: &str) -> (Result<Script, String>, Arc<Rec>) {
         let h = Arc::new(Rec::default());
         let ctx = Ctx { name: format!("t{}", src.len()), dir: dir() };
@@ -400,6 +404,15 @@ mod tests {
     }
 
     #[test]
+    fn a_timer_longer_than_the_clock_does_not_panic() {
+        let (s, _) = run("every 1e300 { }\nwidget(\"w\", 1e300, || \"\");");
+        let s = s.unwrap();
+        for secs in [s.every[0].0, s.widgets[0].1] {
+            let _ = std::time::Instant::now() + std::time::Duration::from_secs_f64(secs);
+        }
+    }
+
+    #[test]
     fn registers_every_kind_and_calls() {
         let (s, h) = run("// permissions: clipboard, windows, system, keyboard\nlet x = 2;\nhotkey \"Win+Shift+D\" { copy(now()) }\ncommand \"Say\" { say(`hi ${x} ${paste()}`) }\nevery 2.min { 1 }\nat \"09:30\" { 1 }\non window_opened(w) { w.snap(\"left\") }\nwidget \"CPU\" 2.sec { `${cpu()}%` }\nsearch q { if q == \"a\" { [\"one\", #{title: \"two\", open: \"https://x.org\"}] } }\nexpand \";d\" { today() }");
         let s = s.unwrap();
@@ -420,6 +433,17 @@ mod tests {
     }
 
     #[test]
+    fn search_card_events_need_no_permission_and_get_nothing() {
+        let (s, h) = run("on search_opened { say(\"open\") }\non search_closed() { say(\"closed\") }");
+        let s = s.unwrap();
+        assert_eq!(s.on.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["search_opened", "search_closed"]);
+        for (_, f) in &s.on {
+            let _ = s.call(f, ()).unwrap();
+        }
+        assert_eq!(h.log(), ["say WinRust: open", "say WinRust: closed"]);
+    }
+
+    #[test]
     fn permissions_are_enforced() {
         let (s, h) = run("command \"x\" { copy(\"a\") }");
         let s = s.unwrap();
@@ -427,6 +451,7 @@ mod tests {
         assert!(e.contains("clipboard"), "{e}");
         assert!(h.log().is_empty());
         assert!(run("on window_opened(w) { }").0.err().unwrap().contains("windows"));
+        assert!(run("on clipboard(text) { }").0.err().unwrap().contains("clipboard"));
         assert!(run("expand \";x\" { \"y\" }").0.err().unwrap().contains("keyboard"));
         let (s, _) = run("// permissions: net:api.example.com\ncommand \"a\" { fetch(\"https://api.example.com/v1\") }\ncommand \"b\" { fetch(\"https://evil.org/\") }\ncommand \"c\" { fetch(\"http://api.example.com/\") }");
         let s = s.unwrap();

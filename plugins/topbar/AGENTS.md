@@ -7,6 +7,7 @@ The taskbar replacement. `main.rs` declares modules, Win+X tables, and `main`, w
 | `activate/` | bringing a window to the front, opening and closing apps. |
 | `alt_order.rs` | Alt+Tab order for the switcher |
 | `anim.rs` | easing, hover and press animation, the bar sliding in and out. |
+| `edge.rs` | the pointer at the screen's edge: when the hidden dock comes back or leaves. |
 | `app_icon.rs` | The app-icon size rule, kept free of Windows calls so it can be tested on any host. |
 | `appmenu/` | the right click menu of a button and moving the bar between monitors. |
 | `apps/` | programs, shortcuts, package ids and their icons. |
@@ -19,6 +20,7 @@ The taskbar replacement. `main.rs` declares modules, Win+X tables, and `main`, w
 | `clip.rs` + `clip/` | Win+Shift+S: interactive snip overlay (`actions.rs`, `capture.rs`, `draw.rs`, `input.rs`, `paint_view.rs`, `wnd.rs`), Region/Window/Full, inline annotations (Pen/Box/Arrow/Blur), Pin, Edit, Save, Copy. Win+Shift+R opens it on Video: the selection is recorded by `rec.rs`. `topbar --clip [video]` opens it without a bar. |
 | `clip/ui.rs` | Pure layout, hit-testing, and geometry for the snip overlay (host-tested). |
 | `clock.rs` | clock texts, their settings, and the Discord badge. |
+| `days.rs` | Days off, moved working days and day names of the calendar flyout, from the user's `%APPDATA%\topbar-days.txt` (format: `docs/calendar-days.md`) |
 | `dim/` | optional idle taskbar dimming (`mod.rs`, `state.rs`): smoothstep fade after mouse leaves, reveal on hover/keys/flyouts/menus, paused under fullscreen |
 | `discord.rs` | Discord's unread count, read from its window title ("(3) Discord \| Friends"). Under Explorer the app's own ove |
 | `emoji.rs` | Win+. / Win+; without Explorer (#581): borderless Windows 11 Fluent emoji & symbol picker. Captures the foregr |
@@ -41,13 +43,14 @@ The taskbar replacement. `main.rs` declares modules, Win+X tables, and `main`, w
 | `gesture.rs` | three-finger touchpad swipes: which gesture a stream of contacts is, and whether Windows' setting leaves it to the bar (pure, tested). |
 | `geometry.rs` | where the bar and its parts go: sides, floating mode, DPI scaling and widths. |
 | `grouping.rs` | Which taskbar buttons windows share. One button per app, but a generic host process (Store apps in Application |
-| `hist/` | Win+V without Explorer (#171): the bar listens to the clipboard and keeps the last texts and images copied (`mod.rs`, `clipboard.rs`, `draw.rs`, `layout.rs`, `panel.rs`, `store.rs`, `wnd.rs`, `hist_tests.rs`). |
+| `hist/` | Win+V without Explorer (#171): the bar listens to the clipboard and keeps the last texts and images copied (`mod.rs`, `clipboard.rs`, `draw.rs`, `layout.rs`, `pack.rs` (images packed without loss, their previews), `panel.rs`, `store.rs`, `wnd.rs`, `hist_tests.rs`). |
 | `icon_contrast.rs` | readable variants of tray and app icons |
 | `island/` | the Dynamic Island (`mod.rs`, `draw.rs`, `feed.rs`, `gfx.rs`, `layout.rs`, `tick.rs`, `wnd.rs`): a pill (or a notch hanging from the top edge) in the middle of the top of the primary screen |
 | `lang.rs` | the keyboard layout button |
 | `launch.rs` | starting our other programs and media keys. |
 | `layout_state.rs` | layout structs, drag/slide state, shell hook helpers, and attention blink state. |
 | `link.rs` | Which network icon the bar shows: the connection in use, not just any adapter that happens to be connected. Pu |
+| `lowbat.rs` | The low battery notice while Explorer (which shows Windows' own) is not there: once at 15 % and once at 10 % in a discharge |
 | `mac/anim.rs` | macOS dock periodic tick and bounce animations. |
 | `mac/corner.rs` | macOS dock hot-corner window and window overlap helpers. |
 | `mac/draw.rs` | macOS dock paint pass. |
@@ -66,6 +69,7 @@ The taskbar replacement. `main.rs` declares modules, Win+X tables, and `main`, w
 | `power.rs` | the power button, its menus and the keys in front of the pins. |
 | `preview_material.rs` | Per-pixel background for the two window preview popups. A normal DWM window, rather than a layered window, kee |
 | `quick/` | the quick settings states and switches |
+| `quiet.rs` | "Do not disturb": the switch `common::quiet` as the bar sees it. Ask `quiet::on()` before showing anything the user did not ask for. |
 | `rec.rs` | screen recording: the session, its frame and the small window with the time and Stop. Recording tests need an unlocked desktop: `cargo test -p topbar --bin topbar recording_ -- --ignored --test-threads 1` |
 | `rec/gpu.rs` | the pictures through Desktop Duplication, all on the graphics card (a 4K screen is too slow through GDI, the fallback in `rec.rs`) |
 | `rec/mp4.rs` | the MP4 file through Media Foundation (its DLLs are loaded by hand: "N" editions have none) |
@@ -73,7 +77,7 @@ The taskbar replacement. `main.rs` declares modules, Win+X tables, and `main`, w
 | `rec/sound.rs` | what the computer plays (WASAPI loopback) |
 | `rem.rs` | Reminders of the calendar flyout: added for a day with "HH:MM text", kept in `%APPDATA%\topbar-reminders.txt` |
 | `run/` | the keyboard hook and the Win-key shortcuts (`mod.rs`, `desktops.rs`, `hook.rs`, `hook_match.rs`, `hook_shortcuts.rs`, `synth.rs`, `run_tests.rs`) |
-| `second/` | a bar on every other monitor (#124), like Windows 11's (`mod.rs`, `draw.rs`, `layout.rs`, `monitors.rs`, `wnd.rs`, `second_tests.rs`). |
+| `second/` | a bar on every other monitor (#124), like Windows 11's (`mod.rs`, `dock.rs` and `dock_mouse.rs`: the Oxid dock there, `draw.rs`, `layout.rs`, `monitors.rs`, `wnd.rs`, `second_tests.rs`). |
 | `settings/` | the bar's settings window (the gear, "Bar settings" in the bar's right-click menu): sections on the left, the |
 | `shared.rs` | shared helpers. Start threads with its `spawn` / `spawn_one`: `std::thread::spawn` ends the bar when Windows is out of memory. |
 | `shot/` | PrtSc screenshots without Explorer |
@@ -82,6 +86,7 @@ The taskbar replacement. `main.rs` declares modules, Win+X tables, and `main`, w
 | `snip.rs` | which capture hotkey the bar takes for itself |
 | `start_pins/` | Start menu Pinned Start Apps and Pinned Groups: pure data model, persistence, and drop-zone math (tested on the host). |
 | `startup.rs` | process startup, CLI modes (`--restore`, `--shot`, `--clip`, `--preview`), and main message loop. |
+| `start_program.rs` | the program that Start and the Win key open instead of our Start (a setting). |
 | `status/` | volume, battery, network and other status readings |
 | `switcher.rs` | the Alt+Tab grid. |
 | `taskbar.rs` | hiding the stock Windows taskbar and bringing it back. |
@@ -93,6 +98,7 @@ The taskbar replacement. `main.rs` declares modules, Win+X tables, and `main`, w
 | `tray/order.rs` | tray icon clicks, bar vs overflow ordering, and persisted overflow order. |
 | `tray/proc.rs` | tray host window procedure, appbar queries, and icon bounds. |
 | `tray_icon.rs` | The rule for a tray icon update (NIF_ICON), kept free of Windows types so it can be tested on any host. |
+| `week.rs` | the week number of a date by the region's rule (pure, tested) |
 | `widgets/net.rs` | the network speed: adapter counters read on a worker. |
 | `widgets.rs` | widgets: the built-in processor and memory ones (#205) and the mods'. The `widget` blocks of the mods run in r |
 | `wmi.rs` | WMI over COM: what used to be a PowerShell `Get-CimInstance` (~0.5 s and a new process per call). / Connects t |

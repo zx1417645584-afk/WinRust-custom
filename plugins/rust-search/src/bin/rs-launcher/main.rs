@@ -130,10 +130,10 @@ fn main() {
     if winrust_common::extract::serve_filter() {
         return;
     }
-    if std::env::args().nth(1).as_deref() == Some("--check") {
-        std::process::exit(mods_rt::check_cli(&std::env::args().nth(2).unwrap_or_default()));
+    if winrust_common::launch::args().nth(1).as_deref() == Some("--check") {
+        std::process::exit(mods_rt::check_cli(&winrust_common::launch::args().nth(2).unwrap_or_default()));
     }
-    if std::env::args().nth(1).as_deref() == Some("--autostart") {
+    if winrust_common::launch::args().nth(1).as_deref() == Some("--autostart") {
         let exe = std::env::current_exe().unwrap();
         let ok = std::process::Command::new("reg")
             .args(winrust_common::reg::user_args(&["add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "rs-launcher", "/t", "REG_SZ", "/d", &format!("\"{}\"", exe.display()), "/f"]))
@@ -213,7 +213,11 @@ mod tests {
         for f in ["AppData", r"AppData\Roaming", "Documents", "Desktop"] {
             assert!(protected(&format!("{home}\\{f}")), "{f}");
         }
-        assert!(protected(&std::env::var("CommonProgramFiles").unwrap()));
+        // `CommonProgramFiles` is a machine default, but a test process may run without it (the shell here
+        // does), so a missing variable is skipped rather than panicking the suite.
+        if let Ok(cpf) = std::env::var("CommonProgramFiles") {
+            assert!(protected(&cpf));
+        }
         assert!(!protected(&format!(r"{home}\Documents\a.txt")) && !protected(&format!(r"{home}\Projects")));
     }
 

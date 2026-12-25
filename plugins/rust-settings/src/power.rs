@@ -34,6 +34,12 @@ pub fn battery_text() -> String {
     battery(s.ACLineStatus, s.BatteryFlag, s.BatteryLifePercent)
 }
 
+/// The battery's charge; None without a battery.
+pub fn percent() -> Option<u8> {
+    let mut s: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    (unsafe { GetSystemPowerStatus(&mut s) } != 0 && s.BatteryFlag & 128 == 0 && s.BatteryLifePercent <= 100).then_some(s.BatteryLifePercent)
+}
+
 /// Fixed drives as (letter, free, total).
 pub fn drives() -> Vec<(char, u64, u64)> {
     let mask = unsafe { GetLogicalDrives() };
@@ -102,6 +108,18 @@ pub fn set_plan(i: usize) {
     if let Some(g) = schemes().get(i) {
         unsafe { PowerSetActiveScheme(null_mut(), g) };
     }
+}
+
+/// The kind of plan the active one is or was made from: 0 power saver, 1 high performance, 2 balanced.
+pub fn plan_personality() -> Option<u32> {
+    const NO_SUBGROUP: GUID = GUID::from_u128(0xfea3413e_7e05_4911_9a71_700331f1c294);
+    const PERSONALITY: GUID = GUID::from_u128(0x245d8541_3943_4422_b025_13a784f679b7);
+    read_value((&NO_SUBGROUP, &PERSONALITY), on_battery())
+}
+
+pub fn has_battery() -> bool {
+    let mut c: SYSTEM_POWER_CAPABILITIES = unsafe { std::mem::zeroed() };
+    unsafe { GetPwrCapabilities(&mut c) && c.SystemBatteriesPresent }
 }
 
 /// Screen-off and sleep timeouts of the active plan (seconds; 0 = never).

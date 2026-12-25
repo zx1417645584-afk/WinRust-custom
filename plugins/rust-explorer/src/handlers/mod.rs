@@ -36,7 +36,7 @@ pub(super) unsafe fn look(row: usize) {
 fn ask_picture(dir: &Path, r: &mut Row, i: usize) {
     if r.thumb != -2 || r.hdr { return; }
     r.thumb = -1;
-    thumbq::THUMBS.push(thumbq::Ask { era: wm::LISTING.current(), row: i, path: dir.join(&r.name), make: false });
+    thumbq::THUMBS.push(thumbq::Ask { era: wm::LISTING.current(), row: i, path: crate::exact::row_path(dir, &r.name), make: false });
 }
 
 thread_local! { static RETRY: std::cell::RefCell<Option<(usize, String, String)>> = const { std::cell::RefCell::new(None) }; } // a rename refused for bad characters: (row, name it was for, typed text) to reopen the editor on (#683)
@@ -75,15 +75,17 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
             // like explorer's desktop: wallpaper apps look for a SHELLDLL_DefView under Progman
             CreateWindowExW(WS_EX_LAYERED, w("SHELLDLL_DefView").as_ptr(), ptr::null(), WS_CHILD, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
             watch_desktop(h as isize);
+            slideshow::start();
             SetTimer(h, 7, 2000, None); // live wallpaper on / off (desk::check_live)
         } else {
             SetTimer(h, 11, 1500, None); // refresh_if_changed
-            THUMB_PX.store(ui::sc(saved_thumb_size()), Relaxed);
-            viewmode::size_set(saved_thumb_size());
+            let (thumbs, size) = folders::default_view();
+            VIEW_SIZE.store(size, Relaxed);
+            THUMB_PX.store(ui::sc(size), Relaxed);
+            viewmode::size_set(size);
             let himl = ImageList_Create(thumb(), thumb(), ILC_COLOR32, 64, 64);
             put(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, himl as isize);
             sh::start_thumbs(h as isize);
-            let thumbs = thumbs_marker().exists();
             THUMBS.store(thumbs, Relaxed);
             compact::set(compact_marker().exists());
             load_show_hidden();
@@ -146,7 +148,7 @@ pub(super) unsafe fn on_ui(h: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
             4 => nav(h, true),
             5 => nav(h, false),
             6 => { if let Some(p) = up_target(&cur_dir()) { go(h, p) } }
-            7 => { clear_shares(); ui::nav_refresh(); reload(h) }
+            7 => { clear_shares(); ui::nav_refresh(); if ui::recent() { show_recent(h) } else { reload(h) } }
             8 => viewmode::drop_down(h),
             9 => search_focus(),
             10..=14 => {
@@ -174,6 +176,7 @@ pub(super) unsafe fn on_ui(h: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     unsafe { PostMessageW(hw as HWND, wm::WM_UI, 7, 0) };
                 });
             }
+            20 if ui::nav_path(lp as usize).is_some_and(|p| p.as_os_str() == ui::RECENT) => show_recent(h),
             20 => { if let Some(p) = ui::nav_path(lp as usize) { if is_bin(&p) { activate(h, p, true); } else { open_path(h, p); } } } // a folder in the left pane
             23 => bg_menu(h, None), // the folder menu: a long list leaves no empty spot to right-click (#320)
             24 => new_menu(h, ui::new_menu_anchor()), // the New button's drop-down

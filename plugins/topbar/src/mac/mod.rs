@@ -17,12 +17,12 @@ mod labels;
 mod shapes;
 mod system;
 
-pub(crate) use anim::{bounce, tick};
+pub(crate) use anim::{bounce, tick, under};
 pub(crate) use corner::{corner_hide, corner_place, covered, fit_app, floats};
 #[cfg(test)]
 pub(crate) use corner::corner_wanted;
 pub(crate) use draw::paint;
-pub(crate) use icons::{canvas, draw_icon, draw_icon_temp, forget_icons};
+pub(crate) use icons::{canvas, draw_icon, draw_icon_temp, draw_tray_icon, forget_icons, forget_tray_icons};
 pub(crate) use labels::{app_name, clock_line, label, real_name};
 pub(crate) use shapes::{field, fill_round, hair, wash};
 pub(crate) use system::{dib, draw_avatar, power_with_update, radius, update_waits, user_name, welcome};
@@ -103,18 +103,18 @@ pub(crate) struct Status {
 /// None without a battery.
 #[cfg(test)]
 pub(crate) fn status_layout(u: f32, vol_w: i32, pct_w: Option<i32>) -> Status {
-    status_layout_devs(u, vol_w, pct_w, &[])
+    status_layout_devs(u, vol_w, pct_w, &[], [true; 2])
 }
 
-pub(crate) fn status_layout_devs(u: f32, vol_w: i32, pct_w: Option<i32>, dev_pct_ws: &[i32]) -> Status {
+pub(crate) fn status_layout_devs(u: f32, vol_w: i32, pct_w: Option<i32>, dev_pct_ws: &[i32], [has_lang, has_net]: [bool; 2]) -> Status {
     let r = |v: f32| (v * u).round() as i32;
     let (pad, gap) = (r(9.0), r(9.0));
-    let (lang, size) = (r(36.0), r(13.5)); // as tall as the volume glyph's ink
+    let (lang, size) = (if has_lang { r(36.0) } else { 0 }, r(13.5)); // as tall as the volume glyph's ink
     let wifi_w = (size as f32 * 1.25).round() as i32;
-    let pill = lang + r(2.0);
+    let pill = if has_lang { lang + r(2.0) } else { 0 };
     let x0 = pill + pad;
-    let vol = x0 + wifi_w + gap;
-    let mut st = Status { lang, pill, wifi: (x0 + wifi_w / 2, size), vol, bat: (-1, r(22.0), r(11.0)), cuts: (vol - gap / 2, i32::MAX), dev_cut: i32::MAX, ..Default::default() };
+    let vol = x0 + if has_net { wifi_w + gap } else { 0 };
+    let mut st = Status { lang, pill, wifi: (x0 + wifi_w / 2, size), vol, bat: (-1, r(22.0), r(11.0)), cuts: (if has_net { vol - gap / 2 } else { 0 }, i32::MAX), dev_cut: i32::MAX, ..Default::default() };
     let mut end = vol + vol_w;
     if let Some(pw) = pct_w {
         st.bat.0 = end + gap;
@@ -148,7 +148,8 @@ pub(crate) unsafe fn status() -> (Status, [i32; 4]) {
     let pct = BAT.get().0;
     let devs = crate::devbat::list();
     let u = side().1 * crate::SCALE.get();
-    let key = crate::FONTS.get()[0].1 ^ key_of((pct, u.to_bits(), &devs)) | 1;
+    let shown = [Opt::NoLang, Opt::NoNet].map(|o| crate::opt(o) == 0);
+    let key = crate::FONTS.get()[0].1 ^ key_of((pct, u.to_bits(), &devs, shown)) | 1;
     let (k, st, ink) = STATUS.get();
     if k == key {
         return (st, ink);
@@ -171,7 +172,7 @@ pub(crate) unsafe fn status() -> (Status, [i32; 4]) {
     let dev_ws: Vec<i32> = devs.iter().take(MAX_DEVS).map(|d| text_size(dc, f_small, &format!("{}%", d.pct)).0).collect();
     SelectObject(dc, old);
     DeleteDC(dc);
-    let st = status_layout_devs(u, ink[1], pw, &dev_ws);
+    let st = status_layout_devs(u, ink[1], pw, &dev_ws, shown);
     STATUS.set((key, st, ink));
     (st, ink)
 }
@@ -196,6 +197,9 @@ pub(crate) fn icon_load_px() -> i32 {
     icon_rest().round() as i32 // drawn at this size: no scaling
 }
 
+/// Start's cell: none on another monitor's dock that leaves Start out.
+pub(crate) fn start_w() -> i32 { if second::hides().start { 0 } else { cell() } }
+
 /// The air a divider stands in.
 pub(crate) fn divider_room() -> i32 {
     sc(29)
@@ -217,7 +221,7 @@ fn small() -> i32 {
 
 /// Search: its left edge and width (width 0 when it is switched off), and whether it is the pill (else an icon).
 pub(crate) fn search() -> (i32, i32, bool) {
-    let x = pad() + cell();
+    let x = pad() + start_w();
     match i18n::style::glass_cfg().search {
         1 => (x + sc(8), sc(190), true),
         2 => (x, small(), false),
@@ -234,7 +238,7 @@ pub(crate) fn taskview() -> (i32, i32) {
 /// Where the first app's cell starts: after Start, search, Task View and a divider.
 pub(crate) fn apps_x0() -> i32 {
     let (tx, tw) = taskview();
-    tx + tw + divider_room()
+    if tx + tw == pad() { pad() } else { tx + tw + divider_room() } // nothing before the apps: no divider either
 }
 
 /// The middle of search or Task View, along the bar (for their labels).
@@ -264,10 +268,14 @@ fn apps_end(n: i32) -> i32 {
 
 /// The width the bar wants: everything on it, and no more.
 unsafe fn target_w() -> i32 {
-    let big = 100_000;
-    let l = layout(big);
+    fitted_w(crate::barmon::width())
+}
+
+/// The same on a monitor `room` px wide, for the buttons in effect.
+pub(crate) unsafe fn fitted_w(room: i32) -> i32 {
+    let (big, l) = (100_000, layout(100_000));
     let w = apps_end(primary_n() as i32) + divider_room() + (big - l.apps.0);
-    w.min(crate::barmon::width() - sc(16))
+    w.min(room - sc(16))
 }
 
 pub(crate) unsafe fn width() -> i32 {

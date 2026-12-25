@@ -4,7 +4,7 @@ use super::*;
 use super::icons::battery_level;
 
 /// The side bar: the same layout as the bottom one, run along the height (top to bottom: gear, search, Start, pins and windows,
-/// tray, system, clock), icons only.
+/// tray, system, clock), icons only, or with the windows' titles (side_titles).
 pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     let [f_txt, f_small, f_glyph, f_bold] = fonts;
     let l = layout(cr.bottom);
@@ -15,6 +15,7 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     let hot = HOT.get();
     let active_bg = mix(pal().active, pal().accent, 0.12);
     let cell = |y: i32, len: i32| RECT { left: lft, top: y, right: rgt, bottom: y + len };
+    let titles = side_titles();
 
     paint_lead(dc, &l, hot, f_glyph, cell);
 
@@ -47,8 +48,17 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             let ic = if ic.is_null() { b.wins.first().map_or(ic, |&w| icon_of(w)) } else { ic }; // a pin whose icon failed to load (#91)
             // no pop-in: an icon is always drawn at the size it was loaded at (the 260 ms zoom read as "the icons
             // changed size when the app opened")
-            let isz = (icon_px().min(l.bw - sc(6)) as f32 * (1.0 - 0.10 * tp)) as i32;
-            task_icon(dc, ic, cx - isz / 2, mid - isz / 2, isz, att, &b.wins);
+            let full = if titles { fit::side_icon(l.bw, icon_px().min(labeled_icon_cap()), sc(2)) } else { icon_px().min(l.bw - sc(6)) };
+            let isz = (full as f32 * (1.0 - 0.10 * tp)) as i32;
+            let (pl, gl) = bar_label_pad();
+            let icx = if titles { lft + pl + full / 2 } else { cx };
+            task_icon(dc, ic, icx - isz / 2, mid - isz / 2, isz, att, &b.wins);
+            if titles && !b.wins.is_empty() {
+                let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
+                let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
+                SelectObject(dc, f_txt);
+                text(dc, &b.title, RECT { left: lft + pl + full + gl, right: rgt - pl, ..r }, tc, DT_LEFT);
+            }
             if !b.wins.is_empty() {
                 // the running-app pill stands on the edge facing the screen's border
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
@@ -100,11 +110,11 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
         paint_language(dc, cell(l.sys.0, sc(lang_slot())), pal().text);
     }
     let y0 = l.sys.0 + sc(lang_slot());
-    net_icon(dc, cx, y0 + sc(SYS_WIFI) / 2, icon_sc(17), f_glyph);
+    if net_slot() > 0 { net_icon(dc, cx, y0 + sc(SYS_WIFI) / 2, icon_sc(17), f_glyph); }
     SelectObject(dc, f_glyph);
     let (vol, muted) = VOL.get();
     let vg = if muted || vol == 0 { "\u{E74F}" } else if vol < 34 { "\u{E993}" } else if vol < 67 { "\u{E994}" } else { "\u{E995}" };
-    let y1 = y0 + sc(SYS_WIFI);
+    let y1 = y0 + sc(net_slot());
     text(dc, vg, cell(y1, sc(SYS_VOL)), if muted { BAD } else { pal().text }, DT_CENTER);
     let (pct, ac) = BAT.get();
     if pct >= 0 {
@@ -121,11 +131,19 @@ pub(super) unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
 
     let cb = cell(l.clock.0, l.clock.1 - l.clock.0);
     glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal) && !fly::month_only(), cb, pal().bg, pal().hover, sc(8));
-    let (tm, dt) = clock_texts();
-    let mid = (cb.top + cb.bottom) / 2;
+    let (tm, dt) = clock_texts_on(true);
+    // the bar is too narrow for the week number beside the date: a third line, and the number alone where even that is cut
+    let week = settings::clock_format::week(&display_now());
+    let end = if week.is_some() { cb.bottom - (cb.bottom - cb.top) / 3 } else { cb.bottom };
+    let mid = (cb.top + end) / 2;
     SelectObject(dc, f_bold);
-    text(dc, &tm, RECT { left: cb.left, top: cb.top, right: cb.right, bottom: if dt.is_empty() { cb.bottom } else { mid + sc(1) } }, pal().text, DT_CENTER);
+    text(dc, &tm, RECT { left: cb.left, top: cb.top, right: cb.right, bottom: if dt.is_empty() { end } else { mid + sc(1) } }, pal().text, DT_CENTER);
     SelectObject(dc, f_small);
-    text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
+    text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: end }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
+    if let Some(n) = week {
+        let label = settings::clock_format::week_label(n);
+        let label = if text_size(dc, f_small, &label).0 > cb.right - cb.left { n.to_string() } else { label };
+        text(dc, &label, RECT { top: end, ..cb }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
+    }
 }
 

@@ -199,9 +199,9 @@ pub(crate) unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
         POW_R | POW_S | POW_H | KEYB => l.power.0 + power_keys().iter().position(|&k| k == h).unwrap_or(0) as i32 * sc(32) + sc(16),
         CPU_METER => l.wid.0 + widgets::meter_width() / 2,
         LANG => l.sys.0 + sc(lang_slot()) / 2,
-        WIFI_I => l.sys.0 + sc(lang_slot()) + sc(SYS_WIFI) / 2,
-        VOL_I => l.sys.0 + sc(lang_slot()) + sc(SYS_WIFI) + sc(SYS_VOL) / 2,
-        BAT_I => l.sys.0 + sc(lang_slot()) + sc(SYS_WIFI) + sc(SYS_VOL) + sc(SYS_BAT) / 2,
+        WIFI_I => l.sys.0 + sc(lang_slot()) + sc(net_slot()) / 2,
+        VOL_I => l.sys.0 + sc(lang_slot()) + sc(net_slot()) + sc(SYS_VOL) / 2,
+        BAT_I => l.sys.0 + sc(lang_slot()) + sc(net_slot()) + sc(SYS_VOL) + sc(SYS_BAT) / 2,
         DEV_I if mac_dock() => {
             let st = mac::status().0;
             l.sys.0 + (st.dev_cut + st.w) / 2
@@ -232,7 +232,9 @@ pub(crate) unsafe fn appbar_new(hwnd: HWND) {
 
 pub(crate) const ATTENTION_CHANGED: u32 = WM_APP + 38;
 
-pub(crate) fn attention_mode() -> attention::Mode { attention::Mode::from_opt(opt(Opt::Attention)) }
+pub(crate) fn attention_mode() -> attention::Mode {
+    if quiet::on() { attention::Mode::Off } else { attention::Mode::from_opt(opt(Opt::Attention)) }
+}
 
 pub(crate) fn flash_phase() -> bool { attention_mode().lit(FLASH_ON.get()) }
 

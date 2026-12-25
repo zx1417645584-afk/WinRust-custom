@@ -2,7 +2,8 @@ use super::*;
 use super::copy::{remove_entry};
 use super::volume::{io_threads};
 use super::walk::{JobError, JobProduct, begin, complete, outermost, spawn, walk_in};
-use std::{fs, path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering::Relaxed}}};
+use crate::exact as fs;
+use std::{path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering::Relaxed}}};
 use winrust_common::{t, tf};
 use crate::undo::UndoAction;
 
@@ -97,9 +98,9 @@ impl Recycled {
 
 // Retry only the failed input, retaining the actual bin entries even on a later
 // cancellation. A skipped item is not a successful MOVE for an OLE drag source.
-fn recycle_queue(h: isize, from: &[PathBuf], p: &Arc<Progress>) -> Recycled {
+fn recycle_queue(h: isize, from: &[PathBuf], asked: bool, p: &Arc<Progress>) -> Recycled {
     crate::sh::init();
-    recycle_with(from, p, |src| crate::sh::delete_recycle(h as *mut _, src, p.clone()))
+    recycle_with(from, p, |src| crate::sh::delete_recycle(h as *mut _, src, asked, p.clone()))
 }
 
 pub(super) fn recycle_with(from: &[PathBuf], p: &Progress, mut delete: impl FnMut(&PathBuf) -> crate::sh::DeleteResult) -> Recycled {
@@ -143,9 +144,10 @@ pub(super) fn recycle_with(from: &[PathBuf], p: &Progress, mut delete: impl FnMu
     result
 }
 
-pub fn recycle_delete(h: isize, from: Vec<PathBuf>) -> bool {
+/// `asked`: the user has agreed to this in our own box (`ask_delete`).
+pub fn recycle_delete(h: isize, from: Vec<PathBuf>, asked: bool) -> bool {
     spawn(h, recycle_title(), move |p| {
-        let r = recycle_queue(h, &from, p);
+        let r = recycle_queue(h, &from, asked, p);
         let changed = !r.deleted.is_empty() || matches!(r.outcome, crate::sh::Outcome::Done);
         match (r.fresh.is_empty(), r.outcome) {
             (false, crate::sh::Outcome::Failed(e)) => Ok(JobProduct::Partial(UndoAction::Recycle(r.fresh), e)),
@@ -157,10 +159,10 @@ pub fn recycle_delete(h: isize, from: Vec<PathBuf>) -> bool {
     })
 }
 
-pub(crate) fn recycle_modal(h: isize, from: &[PathBuf]) -> Recycled {
+pub(crate) fn recycle_modal(h: isize, from: &[PathBuf], asked: bool) -> Recycled {
     let Some(p) = begin(h, recycle_title()) else { return Recycled::empty(crate::sh::Outcome::Cancelled) };
     let result = std::thread::scope(|s| {
-        let worker = s.spawn(|| recycle_queue(h, from, &p));
+        let worker = s.spawn(|| recycle_queue(h, from, asked, &p));
         crate::progress::wait_for_result(|| worker.is_finished());
         worker.join().unwrap()
     });

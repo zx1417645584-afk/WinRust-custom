@@ -55,7 +55,7 @@ mod tray_flyout_tests {
             let at = (sc(18) << 16 | sc(18)) as LPARAM;
             for (click, release) in [(WM_LBUTTONDOWN, WM_LBUTTONUP), (WM_RBUTTONDOWN, WM_RBUTTONUP)] {
                 fly_proc(flyout, click, 0, at);
-                if click == WM_LBUTTONDOWN { fly_proc(flyout, WM_LBUTTONUP, 0, at); }
+                fly_proc(flyout, release, 0, at);
                 assert_ne!(IsWindowVisible(flyout), 0);
                 let mut message = MSG::default();
                 assert_ne!(PeekMessageW(&mut message, owner, CALLBACK, CALLBACK, PM_REMOVE), 0);
@@ -73,6 +73,7 @@ mod tray_flyout_tests {
             assert_eq!(IsWindowVisible(flyout), 0);
             ShowWindow(flyout, SW_SHOWNA);
             fly_proc(flyout, WM_RBUTTONDOWN, 0, at);
+            fly_proc(flyout, WM_RBUTTONUP, 0, at);
             tray_foreground_changed(owner, pid);
             assert_ne!(IsWindowVisible(flyout), 0);
             tray_foreground_changed(owner, 0); // a foreground change outside the app's menu
@@ -480,11 +481,15 @@ mod bar_tests {
             return; // this PC runs the Oxid dock, which lays the group out by its symbols' ink (mac::status)
         }
         set_opt(Opt::NoLang, 0);
+        set_opt(Opt::NoNet, 0);
         BAT.set((-1, false)); // a desktop: no battery in the group
         assert_eq!(sys_w(), SYS_LANG + SYS_WIFI + SYS_VOL + SYS_END);
         BAT.set((80, false));
         assert_eq!(sys_w(), SYS_LANG + SYS_WIFI + SYS_VOL + SYS_BAT + SYS_END);
         BAT.set((-1, false));
+        set_opt(Opt::NoNet, 1);
+        assert_eq!(sys_w(), SYS_LANG + SYS_VOL + SYS_END);
+        set_opt(Opt::NoNet, 0);
     }
 
     #[test]

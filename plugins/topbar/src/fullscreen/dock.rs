@@ -178,7 +178,8 @@ pub(crate) unsafe fn fs_update(hwnd: HWND) {
     let watch = !fs && hides;
     if watch {
         if !EDGE.get().0 {
-            SetTimer(hwnd, 44, 20, None);
+            EDGE_MS.set(EDGE_NEAR_MS);
+            SetTimer(hwnd, 44, EDGE_NEAR_MS, None);
         }
         EDGE.set((true, delay));
     } else if EDGE.get().0 {

@@ -113,7 +113,12 @@ pub(crate) fn prtsc_region_of(set: u32) -> bool {
 }
 
 pub(crate) fn uncombine() -> bool {
-    opt(Opt::NeverCombine) != 0
+    opt(Opt::NeverCombine) != 0 || side_titles()
+}
+
+/// The wide side bar: a row with the title for every window.
+pub(crate) fn side_titles() -> bool {
+    opt(Opt::SideTitles) != 0 && vert()
 }
 
 /// Windows 7 style: every taskbar button is a wide pane with the app's name on it, a two-column Start menu and a dark
@@ -140,7 +145,7 @@ pub(crate) fn bar_button_limits() -> (i32, i32, i32) {
 
 /// Gap between the bar's app buttons.
 pub(crate) fn bar_gap() -> i32 {
-    sc(if win7() { 3 } else { 4 })
+    sc(if side_titles() { 2 } else if win7() { 3 } else { 4 })
 }
 
 /// Whether app buttons get a label and a wide slot: the never-combine option on any style, and always in Win7,
@@ -181,6 +186,9 @@ pub(crate) fn set_opt(o: Opt, v: u32) {
     }
     let f = appdata_file(OPTS[o as usize].1);
     let _ = if v == 0 { std::fs::remove_file(f) } else { std::fs::write(f, v.to_string()) };
+    if matches!(o, Opt::StartProgram) {
+        start_program::forget();
+    }
     // The global reset uses the same setting path as the explicit Off choice.
     if matches!(o, Opt::StartRecent) && StartRecentLayout::from_opt(v) == StartRecentLayout::Off {
         crate::fly::clear_windows_recent();

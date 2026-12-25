@@ -32,7 +32,7 @@ use notice_draw::notice_geo;
 use overflow::FlyPress;
 pub(crate) use fly_wnd::fly_proc;
 pub(crate) use notice::{pointer_on_tip, repaint_tip};
-pub(crate) use overflow::{choose_shown, fly_px, fly_refresh, fly_toggle, tray_foreground_changed};
+pub(crate) use overflow::{choose_shown, fly_over, fly_px, fly_refresh, fly_toggle, tray_foreground_changed};
 #[cfg(test)]
 pub(crate) use overflow::{dedup_tray_entries, fly_dimensions};
 pub(crate) use tip_wnd::tip_proc;
@@ -109,7 +109,7 @@ pub(crate) fn tip_resting_y(dock_up: bool, notch_top: Option<i32>, screen_h: i32
 }
 
 /// Fullscreen / presentation states where raising a desktop-band TOPMOST tooltip would knock an exclusive-fullscreen game out (#723).
-unsafe fn tip_suppressed() -> bool {
+pub(super) unsafe fn tip_suppressed() -> bool {
     if FULLSCREEN.load(Relaxed) {
         return true;
     }
@@ -140,7 +140,7 @@ pub(super) unsafe fn show_tip_at(s: String, cx: i32, buttons: bool, anchor: Opti
         return false;
     }
     if osd {
-        if crate::island::hud_on() {
+        if crate::island::alerting() {
             return false; // Dynamic Island HUD already shows volume changes
         }
         shot::forget_notice();

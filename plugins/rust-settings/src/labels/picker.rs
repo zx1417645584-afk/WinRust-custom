@@ -5,7 +5,7 @@ use crate::*;
 
 /// Rows whose value is picked from a list (the others act on a click). Screen modes need a second screen.
 pub(crate) fn listed(op: Op) -> bool {
-    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::Lid { .. } | Op::SaverAt | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::Look(_) | Op::LiveScreen)
+    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::PowerMode | Op::Screen | Op::Sleep | Op::Lid { .. } | Op::SaverAt | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::Look(_) | Op::LiveScreen)
         || (matches!(op, Op::Topology) && display::connected() > 1)
 }
 
@@ -41,6 +41,7 @@ pub(crate) fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
         }
         Op::Night => (night_labels(), ext::NIGHT_STEPS.iter().position(|&k| k == ext::night_kelvin())),
         Op::Plan => power::plans(),
+        Op::PowerMode => power_mode::choices(),
         Op::Lid { battery, actions } => actions.choices(battery),
         Op::SaverAt => power::saver_levels(),
         Op::Screen => power::timeouts(power::Timeout::Screen),
@@ -80,7 +81,10 @@ pub(crate) unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
             }
         }
         // not during the countdown: keep / revert act on the selected display
-        (Op::Monitor, _) => if APP.with_borrow(|a| a.pending == 0) { display::select_monitor(i) },
+        (Op::Monitor, _) => if APP.with_borrow(|a| a.pending == 0) {
+            display::select_monitor(i);
+            bright::refresh(ping);
+        },
         (Op::Look(id), _) => look::choose(id, i),
         (Op::LiveScreen, _) => live::pick_screen(i),
         (Op::UiLang, _) => {
@@ -121,7 +125,11 @@ pub(crate) unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
             }
         }
         (Op::Night, _) => ext::set_night(ext::NIGHT_STEPS.get(i).copied().unwrap_or(0)),
-        (Op::Plan, _) => power::set_plan(i),
+        (Op::Plan, _) => {
+            power::set_plan(i);
+            unsafe { refresh_page(hwnd) }; // the plan decides whether a power mode can be chosen
+        }
+        (Op::PowerMode, _) if !power_mode::choose(i) => note(t!("Не удалось изменить режим питания.", "Could not change the power mode.", ja: "電源モードを変更できませんでした。", pt: "Não foi possível alterar o modo de energia.", zh: "无法更改电源模式。", cs: "Režim napájení se nepodařilo změnit.", es: "No se pudo cambiar el modo de energía.", de: "Der Energiemodus konnte nicht geändert werden.", fr: "Impossible de changer le mode d’alimentation.", tr: "Güç modu değiştirilemedi.", tw: "無法變更電源模式。", ko: "전원 모드를 변경할 수 없습니다.", uk: "Не вдалося змінити режим живлення.").into()),
         (Op::Lid { battery, actions }, _) if !actions.apply(battery, i) => note(t!("Не удалось изменить действие при закрытии крышки.", "Could not apply the lid close action.", ja: "カバーを閉じたときの動作を適用できませんでした。", pt: "Não foi possível aplicar a ação ao fechar a tampa.", cs: "Akci při zavření víka se nepodařilo použít.", es: "No se pudo aplicar la acción al cerrar la tapa.", de: "Die Aktion beim Zuklappen konnte nicht angewendet werden.", tr: "Kapak kapatma eylemi uygulanamadı.", tw: "無法套用闔上蓋子時的動作。", ko: "덮개를 닫을 때의 동작을 적용할 수 없습니다.", zh: "无法应用合上盖子时的操作。", fr: "Impossible d’appliquer l’action à la fermeture du capot.", uk: "Не вдалося змінити дію під час закриття кришки.").into()),
         (Op::SaverAt, _) if !power::set_saver_at(i) => note(t!("Не удалось изменить порог экономии энергии.", "Could not change the energy saver level.", ja: "省エネをオンにするバッテリー残量を変更できませんでした。", pt: "Não foi possível alterar o nível da economia de energia.", cs: "Úroveň pro spořič energie se nepodařilo změnit.", es: "No se pudo cambiar el nivel del modo ahorro.", de: "Der Akkustand für den Energiesparmodus konnte nicht geändert werden.", tr: "Enerji tasarrufu düzeyi değiştirilemedi.", tw: "無法變更省電模式的電量門檻。", ko: "에너지 절약 모드의 배터리 수준을 변경할 수 없습니다.", zh: "无法更改节能模式的电量阈值。", fr: "Impossible de modifier le seuil de l’économiseur d’énergie.", uk: "Не вдалося змінити рівень для енергозбереження.").into()),
         (Op::Screen, _) => power::set_timeout(power::Timeout::Screen, i),
@@ -130,10 +138,10 @@ pub(crate) unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
     }
 }
 
-pub(crate) unsafe fn open_pick(hwnd: HWND, op: Op, row: usize) {
+pub(crate) unsafe fn open_pick(hwnd: HWND, op: Op, row: usize, at: RECT) {
     let Some((items, cur)) = choices(op) else { return };
     let top = cur.unwrap_or(0).saturating_sub(PICK_MAX / 2).min(items.len().saturating_sub(PICK_MAX));
-    APP.with_borrow_mut(|a| a.pick = Some(Pick { op, row, items, cur, hover: cur, top, t0: std::time::Instant::now() }));
+    APP.with_borrow_mut(|a| a.pick = Some(Pick { op, row, at, items, cur, hover: cur, top, t0: std::time::Instant::now() }));
     if winrust_common::motion::enabled() {
         unsafe { SetTimer(hwnd, 4, frame::frame_interval_ms(frame::display_refresh_hz(hwnd)), None) };
     }
@@ -143,14 +151,12 @@ pub(crate) unsafe fn open_pick(hwnd: HWND, op: Op, row: usize) {
 pub(crate) fn pick_geom(a: &App, cw: i32, ch: i32) -> Option<(RECT, usize, bool)> {
     let pk = a.pick.as_ref()?;
     let p = |v: i32| (v as f64 * (a.dpi as f64 / 96.0)) as i32;
-    let (cl, cr) = col(cw, a.dpi);
-    let scroll = a.scroll.min(max_scroll(a.pages.get(a.page).map_or(0, |pg| pg.rows.len()), ch * 96 / a.dpi.max(1)));
-    let row_top = p(ROWS_TOP + ROW_H * pk.row as i32 - scroll);
     let n = pk.items.len().min(PICK_MAX);
-    let (w, h) = (p(280).min(cr - cl), p(12 + PICK_ROW * n as i32));
-    let left = cr - w - p(6);
-    let down = row_top + p(ROW_H) + h + p(12) <= ch || row_top - h < p(12);
-    let top = if down { row_top + p(ROW_H) - p(2) } else { row_top - h + p(2) };
+    let at = pk.at;
+    let (w, h) = ((at.right - at.left).clamp(p(200).min(cw), p(330)), p(12 + PICK_ROW * n as i32));
+    let left = at.right - w;
+    let down = at.bottom + h + p(12) <= ch || at.top - h < p(12);
+    let top = if down { at.bottom + p(4) } else { at.top - h - p(4) };
     Some((RECT { left, top, right: left + w, bottom: top + h }, n, down))
 }
 
@@ -161,4 +167,3 @@ pub(crate) fn pick_item(a: &App, cw: i32, ch: i32, x: i32, y: i32) -> Option<usi
     let pad = a.dpi * 6 / 96;
     (x >= r.left && x < r.right && y >= r.top + pad && y < r.top + pad + row * n as i32).then(|| a.pick.as_ref().unwrap().top + ((y - r.top - pad) / row) as usize)
 }
-

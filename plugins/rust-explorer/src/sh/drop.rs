@@ -24,7 +24,7 @@ impl DropT {
         if self.own == nav {
             unsafe { ScreenToClient(nav as _, &mut p) };
             // a folder dropped on an empty part of the pane is pinned to Quick access, like Explorer
-            if let Some(h) = crate::ui::nav_at(p.y).filter(|(_, path)| path.as_os_str() != crate::ui::MAPDRIVE) {
+            if let Some(h) = crate::ui::nav_at(p.y).filter(|(_, path)| !crate::ui::command_row(path)) {
                 self.pin.set(false);
                 crate::ui::nav_pin_hot(false);
                 crate::ui::nav_hot(h.0 as i32);
@@ -44,7 +44,7 @@ impl DropT {
         let i = crate::put(list, crate::LVM_HITTEST, 0, &mut ht as *mut _ as isize);
         let row = crate::ST.with_borrow(|st| {
             let r = usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| !r.hdr && (r.dir || r.name == crate::BIN || takes_files(Path::new(&r.name))))?;
-            let p = st.dir.join(&r.name);
+            let p = crate::exact::row_path(&st.dir, &r.name);
             Some(if r.name == crate::BIN { DropAt::Bin(p) } else if r.dir { DropAt::Folder(p) } else { DropAt::File(p) })
         });
         // an item that is being dragged is no target for itself

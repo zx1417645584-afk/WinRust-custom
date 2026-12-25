@@ -28,6 +28,8 @@ pub(super) unsafe fn position_rows() -> Vec<Row> {
         head(t!("Положение", "Position", ja: "位置", pt: "Posição", zh: "位置", es: "Posición", tr: "Konum", tw: "位置", ko: "위치", uk: "Положення")),
         choice(t!("Где панель", "Where the bar is", ja: "バーの位置", pt: "Onde fica a barra", zh: "任务栏位置", es: "Dónde está la barra", de: "Wo die Leiste ist", fr: "Position de la barre", tr: "Çubuk nerede dursun?", tw: "工作列所在位置", ko: "작업 표시줄 위치", uk: "Де панель"), &sides, if crate::at_top() { Side::Top } else { st::side() }, |s| {
             st::set_side(s);
+            refresh_buttons(); // side titles split the windows' buttons, a bottom bar may group them
+            second::invalidate();
             relook(true);
         }),
         choice(t!("Прятать панель, пока она не нужна", "Hide the bar until needed", ja: "必要なときだけバーを表示", pt: "Esconder a barra até ser necessária", zh: "不用时隐藏任务栏", es: "Ocultar la barra hasta que haga falta", de: "Leiste ausblenden, bis sie gebraucht wird", fr: "Masquer la barre jusqu’à ce qu’elle soit nécessaire", tr: "Gerekene kadar çubuğu gizle", tw: "不使用時自動隱藏工作列", ko: "필요할 때까지 작업 표시줄 숨기기", uk: "Ховати панель, доки вона не потрібна"), &[
@@ -39,6 +41,14 @@ pub(super) unsafe fn position_rows() -> Vec<Row> {
             relook(true);
         }),
     ];
+    if crate::vert() {
+        rows.insert(2, toggle(t!("Заголовки окон на боковой панели", "Window titles on the side bar", ja: "サイドバーにウィンドウのタイトルを表示", pt: "Títulos das janelas na barra lateral", zh: "侧边任务栏显示窗口标题", es: "Títulos de las ventanas en la barra lateral", de: "Fenstertitel in der seitlichen Leiste", fr: "Titres des fenêtres sur la barre latérale", tr: "Yan çubukta pencere başlıkları", tw: "側邊工作列顯示視窗標題", ko: "세로 작업 표시줄에 창 제목 표시", uk: "Заголовки вікон на бічній панелі"), crate::opt(Opt::SideTitles) != 0, || {
+            flip(Opt::SideTitles);
+            refresh_buttons();
+            second::invalidate();
+            relook(true);
+        }).hint(t!("Панель становится шире, у каждого окна своя строка", "The bar gets wider, each window has a row of its own", ja: "バーが広がり、ウィンドウごとに 1 行になります", pt: "A barra fica mais larga e cada janela tem a sua linha", zh: "任务栏会变宽，每个窗口单独占一行", es: "La barra se ensancha y cada ventana tiene su propia fila", de: "Die Leiste wird breiter, jedes Fenster hat eine eigene Zeile", fr: "La barre s’élargit, chaque fenêtre a sa propre ligne", tr: "Çubuk genişler, her pencerenin kendi satırı olur", tw: "工作列會變寬，每個視窗各佔一列", ko: "표시줄이 넓어지고 창마다 한 줄씩 표시됩니다", uk: "Панель стає ширшою, кожне вікно має власний рядок")));
+    }
     if st::autohide() {
         let delays: Vec<_> = [500u32, 1000, 2000, 5000].into_iter().map(|ms| (ms, tf!("{} с", "{} s", ja: "{} 秒", pt: "{} s", zh: "{} 秒", cs: "{} s", es: "{} s", de: "{} s", fr: "{} s", tr: "{} sn", tw: "{} 秒", ko: "{}초", uk: "{} с", ms as f32 / 1000.0))).collect();
         rows.push(choice(t!("Прятать, если включено, через", "When hiding is on, hide after", ja: "自動的に隠すまでの時間", pt: "Com ocultação ativa, esconder após", zh: "启用隐藏时，延迟", es: "Con la ocultación activa, ocultar tras", de: "Wenn Ausblenden aktiv ist, ausblenden nach", fr: "Délai avant masquage automatique", tr: "Gizleme açıkken şu süre sonra gizle", tw: "啟用自動隱藏時，延遲隱藏", ko: "자동 숨김 대기 시간", uk: "Ховати, якщо ввімкнено, через", cs: "Při zapnutém skrývání skrýt po"), &delays, match crate::opt(Opt::HideDelay) { 0 => 2000, v => v }, |ms| {
@@ -96,6 +106,10 @@ pub(super) unsafe fn position_rows() -> Vec<Row> {
             (1, t!("Мигание", "Blink", ja: "点滅", pt: "Piscar", zh: "闪烁提醒", es: "Parpadeo", tw: "閃爍提醒", uk: "Блимання").to_string()),
             (2, t!("Выкл.", "Off", ja: "オフ", pt: "Desativado", zh: "完全关闭", es: "Desactivado", tw: "完全關閉", uk: "Вимк.").to_string()),
         ], crate::opt(Opt::Attention), |v| crate::set_opt(Opt::Attention, v)),
+        toggle(t!("Анимация батареи при зарядке", "Animate the battery while charging", ja: "充電中にバッテリーをアニメーション表示", pt: "Animar a bateria durante o carregamento", zh: "充电时显示电池动画", cs: "Animovat baterii při nabíjení", es: "Animar la batería durante la carga", de: "Akku beim Laden animieren", fr: "Animer la batterie pendant la charge", tr: "Şarj olurken pili canlandır", tw: "充電時顯示電池動畫", ko: "충전 중 배터리 애니메이션 표시", uk: "Анімація батареї під час заряджання"), crate::opt(Opt::NoChargeAnim) == 0, || {
+            flip(Opt::NoChargeAnim);
+            relook(false);
+        }),
         choice(t!("Метка запущенной программы", "Running app mark", ja: "実行中のアプリの印", pt: "Marca de app em execução", zh: "运行中应用的标记", es: "Marca de aplicación en ejecución", tw: "執行中應用程式的標記", uk: "Позначка запущеної програми"), &[
             (0, t!("Полоска", "Pill", ja: "ピル", pt: "Pílula", zh: "短条", es: "Cápsula", tw: "短條", uk: "Смужка").to_string()),
             (1, t!("Точка", "Dot", ja: "ドット", pt: "Ponto", zh: "圆点", es: "Punto", tw: "圓點", uk: "Крапка").to_string()),
@@ -124,6 +138,13 @@ pub(super) unsafe fn position_rows() -> Vec<Row> {
             relook(true);
         }));
     }
+    // Oxid has its own setting for this; a bar that hides keeps no space
+    if crate::dock() && !crate::mac_dock() && !st::autohide() {
+        rows.push(toggle(t!("Окна не заходят под плавающий док", "Windows stop above the floating dock", ja: "ウィンドウをフローティングドックの上までにする", pt: "As janelas param acima da doca flutuante", zh: "窗口不延伸到悬浮停靠栏下方", es: "Las ventanas terminan encima del dock flotante", fr: "Les fenêtres s’arrêtent au-dessus du dock flottant", de: "Fenster enden über dem schwebenden Dock", tr: "Pencereler yüzen dock'un üstünde biter", ko: "창이 플로팅 도크 위에서 끝남", tw: "視窗不延伸到浮動 Dock 下方", uk: "Вікна не заходять під плавучий док"), crate::opt(Opt::DockSpace) != 0, || {
+            flip(Opt::DockSpace);
+            relook(true);
+        }));
+    }
     rows
 }
 
@@ -140,6 +161,7 @@ pub(super) unsafe fn buttons_rows() -> Vec<Row> {
     ];
     let align = [(false, t!("По центру, как в Windows 11", "Centered, like Windows 11", ja: "中央 (Windows 11 風)", pt: "No centro, como no Windows 11", zh: "居中，如同 Windows 11", es: "Al centro (Windows 11)", de: "Zentriert wie in Windows 11", fr: "Centré, comme dans Windows 11", tr: "Windows 11 gibi ortada", tw: "置中，如同 Windows 11", ko: "가운데 정렬 (Windows 11 방식)", uk: "По центру, як у Windows 11").to_string()), (true, t!("Слева, как в Windows 10", "On the left, like Windows 10", ja: "左 (Windows 10 風)", pt: "À esquerda, como no Windows 10", zh: "靠左，如同 Windows 10", es: "A la izquierda (Windows 10)", de: "Links wie in Windows 10", fr: "À gauche, comme dans Windows 10", tr: "Windows 10 gibi solda", tw: "靠左，如同 Windows 10", ko: "왼쪽 정렬 (Windows 10 방식)", uk: "Ліворуч, як у Windows 10").to_string())];
     let start = [(false, t!("Вместе с кнопками программ", "With the app buttons", ja: "アプリのボタンと一緒", pt: "Junto com os botões dos aplicativos", zh: "与应用按钮在一起", es: "Junto a los botones de las apps", de: "Zusammen mit den App-Schaltflächen", fr: "Avec les boutons des applications", tr: "Uygulama düğmeleriyle birlikte", tw: "與應用程式按鈕在一起", ko: "앱 버튼과 함께 배치", uk: "Разом із кнопками програм").to_string()), (true, t!("Отдельно, в самом углу", "On its own, in the corner", ja: "単独で隅に配置", pt: "Sozinho, no canto", zh: "单独放在角落", es: "Aparte, en la esquina", de: "Für sich, in der Ecke", fr: "À part, dans le coin", tr: "Köşede tek başına", tw: "獨立放在角落", ko: "모서리에 따로 배치", uk: "Окремо, у самому кутку").to_string())];
+    let program = crate::start_program::chosen();
     let mut rows = vec![
         head(t!("Где стоят", "Where they sit", ja: "配置", pt: "Onde ficam", zh: "位置", es: "Dónde van", de: "Wo sie stehen", fr: "Leur position", tr: "Nerede dursunlar?", tw: "位置", ko: "배치", uk: "Де розташовані")),
         choice(t!("Кнопки программ", "App buttons", ja: "アプリのボタン", pt: "Botões dos aplicativos", zh: "应用按钮", es: "Botones de las apps", de: "App-Schaltflächen", fr: "Boutons des applications", tr: "Uygulama düğmeleri", tw: "應用程式按鈕", ko: "앱 버튼", uk: "Кнопки програм"), &align, st::align_left(), |on| {
@@ -204,6 +226,8 @@ pub(super) unsafe fn buttons_rows() -> Vec<Row> {
         })),
         toggle(t!("Число непрочитанных у Discord", "Discord's unread count", ja: "Discord の未読数", pt: "Contagem de não lidas do Discord", zh: "Discord 未读数", es: "Contador de no leídos de Discord", tw: "Discord 未讀數", uk: "Кількість непрочитаних у Discord"), crate::opt(Opt::NoDiscordCount) == 0, tb(|| flip(Opt::NoDiscordCount))),
         toggle(t!("Сенсорная клавиатура", "Touch keyboard", ja: "タッチ キーボード", pt: "Teclado virtual", zh: "触摸键盘", es: "Teclado táctil", de: "Touchtastatur", fr: "Clavier tactile", tr: "Dokunmatik klavye", tw: "觸控式鍵盤", ko: "터치 키보드", uk: "Сенсорна клавіатура"), crate::opt(Opt::Keyboard) != 0, tb(|| flip(Opt::Keyboard))),
+        toggle(t!("Раскладка клавиатуры (РУС, ENG…)", "Keyboard layout label (ENG, DEU…)", ja: "キーボード レイアウトの表示 (ENG、DEU…)", pt: "Indicador do layout do teclado (POR, ENG…)", zh: "键盘布局标识（中、ENG…）", es: "Indicador de distribución del teclado (ESP, ENG…)", de: "Tastaturlayout-Anzeige (DEU, ENG…)", fr: "Indicateur de disposition du clavier (FRA, ENG…)", tr: "Klavye düzeni göstergesi (TUR, ENG…)", tw: "鍵盤配置標示 (中、ENG…)", ko: "키보드 레이아웃 표시 (한, ENG…)", uk: "Розкладка клавіатури (УКР, ENG…)"), crate::opt(Opt::NoLang) == 0, tb(|| flip(Opt::NoLang))),
+        toggle(t!("Значок сети", "Network icon", ja: "ネットワーク アイコン", pt: "Ícone de rede", zh: "网络图标", es: "Icono de red", de: "Netzwerksymbol", fr: "Icône réseau", tr: "Ağ simgesi", tw: "網路圖示", ko: "네트워크 아이콘", uk: "Значок мережі"), crate::opt(Opt::NoNet) == 0, tb(|| flip(Opt::NoNet))).hint(t!("та же панель открывается по значку громкости", "the volume icon opens the same panel", ja: "音量アイコンからも同じパネルを開けます", pt: "o ícone de volume abre o mesmo painel", zh: "点击音量图标可打开同一面板", es: "el icono de volumen abre el mismo panel", de: "das Lautstärkesymbol öffnet dasselbe Feld", fr: "l’icône du volume ouvre le même panneau", tr: "ses simgesi aynı paneli açar", tw: "按一下音量圖示可開啟同一面板", ko: "볼륨 아이콘으로 같은 패널을 열 수 있습니다", uk: "та сама панель відкривається значком гучності")),
         // Windows 10's "Always show all icons" is its default, Windows 11's per-icon choices seed the list instead
         toggle(t!("Все значки трея на панели", "Every tray icon on the bar", ja: "すべてのトレイ アイコンをバーに表示", pt: "Todos os ícones da bandeja na barra", zh: "所有托盘图标都显示在任务栏上", es: "Todos los iconos de la bandeja en la barra", tw: "在工作列上顯示所有系統匣圖示", uk: "Усі значки трею на панелі"), st::tray_all(), tb(|| st::set_tray_all(!st::tray_all()))),
         // this window stays one right click on the bar away
@@ -212,6 +236,15 @@ pub(super) unsafe fn buttons_rows() -> Vec<Row> {
         // the hide list is a text file: one exe name or icon GUID per line (#1214)
         Row::new(t!("Скрытые значки трея (текстовый файл)", "Hidden tray icons (text file)", ja: "非表示にするトレイ アイコン (テキスト ファイル)", pt: "Ícones da bandeja ocultos (arquivo de texto)", zh: "隐藏的托盘图标（文本文件）", es: "Iconos de bandeja ocultos (archivo de texto)", de: "Ausgeblendete Taskleistensymbole (Textdatei)", fr: "Icônes de la barre masquées (fichier texte)", tr: "Gizlenen tray simgeleri (metin dosyası)", tw: "隱藏的通知列圖示 (文字檔)", ko: "숨길 트레이 아이콘 (텍스트 파일)", uk: "Приховані значки трея (текстовий файл)"), Kind::Action, |_| edit_hide_file()).hint(t!("по одному имени программы или GUID на строку", "one exe name or GUID per line", ja: "行ごとに 1 つの exe 名または GUID", pt: "um nome exe ou GUID por linha", zh: "每行一个程序名或 GUID", es: "un nombre exe o GUID por línea", de: "ein exe-Name oder eine GUID pro Zeile", fr: "un nom exe ou un GUID par ligne", tr: "satır başına bir exe adı veya GUID", tw: "每行一個程式名稱或 GUID", ko: "줄마다 exe 이름 또는 GUID 하나", uk: "по одній назві exe або GUID на рядок")),
         head(t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tw: "設定", uk: "Параметри")),
+        choice(t!("Пуск и клавиша Win открывают", "Start and the Win key open", ja: "スタートと Win キーで開くもの", pt: "Iniciar e a tecla Win abrem", zh: "“开始”按钮和 Win 键打开", es: "Inicio y la tecla Win abren", de: "Start und die Win-Taste öffnen", fr: "Démarrer et la touche Win ouvrent", tr: "Başlat ve Win tuşu şunu açar", tw: "「開始」按鈕和 Win 鍵開啟", ko: "시작 버튼과 Win 키로 열기", uk: "Пуск і клавіша Win відкривають"),
+            &[(false, t!("Пуск WinRust", "WinRust's Start", ja: "WinRust のスタート", pt: "Iniciar do WinRust", zh: "WinRust 开始菜单", es: "Inicio de WinRust", de: "WinRust-Start", fr: "Démarrer de WinRust", tr: "WinRust Başlat", tw: "WinRust 開始功能表", ko: "WinRust 시작 메뉴", uk: "Пуск WinRust").to_string()), (true, t!("Другая программа…", "Another program…", ja: "別のプログラム…", pt: "Outro programa…", zh: "其他程序…", es: "Otro programa…", de: "Anderes Programm…", fr: "Un autre programme…", tr: "Başka bir program…", tw: "其他程式…", ko: "다른 프로그램…", uk: "Інша програма…").to_string())],
+            program.is_some(), |other| {
+                if !other {
+                    crate::set_opt(Opt::StartProgram, 0);
+                } else if let Some(exe) = unsafe { pick_file(WIN.get(), false, "*.exe\0*.exe\0", "exe", "") } {
+                    crate::start_program::choose(&exe);
+                }
+            }).hint(program.map(|(exe, args)| format!("{exe} {args}")).unwrap_or_default()),
         choice(t!("Win+I открывает", "Win+I opens", ja: "Win+I で開くもの", pt: "Win+I abre", zh: "Win+I 打开", es: "Win+I abre", de: "Win+I öffnet", fr: "Win+I ouvre", tw: "按下 Win+I 時開啟", uk: "Win+I відкриває"),
             &[(false, t!("Параметры WinRust", "WinRust Settings", tw: "WinRust 設定", uk: "Параметри WinRust", es: "Configuración de WinRust").to_string()), (true, t!("Параметры Windows", "Windows Settings", ja: "Windows の設定", pt: "Configurações do Windows", zh: "Windows 设置", es: "Configuración de Windows", de: "Windows-Einstellungen", fr: "Paramètres Windows", tw: "Windows 設定", uk: "Параметри Windows").to_string())],
             winrust_common::settings::native(), winrust_common::settings::set_native),

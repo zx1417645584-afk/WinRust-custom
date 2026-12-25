@@ -143,6 +143,9 @@ struct Net {
     connected: bool,
     auth: i32,
     g: windows_sys::core::GUID, // the adapter that sees it
+    adapter: String, // connected and several adapters: the name of the one in use (#1572)
+    ways: Vec<Way>, // the adapters that see it and are not connected to it
+    conn: Option<Conn>,
 }
 
 /// The adapter to disconnect for the Disconnect action on network `i`: only that network's adapter,
@@ -208,6 +211,11 @@ fn wstr(w: &[u16]) -> String {
 
 pub fn is_open(k: Kind) -> bool {
     FLY.get() == Some(k)
+}
+
+/// The panel or menu that is open.
+pub(crate) fn open_kind() -> Option<Kind> {
+    FLY.get()
 }
 
 /// The calendar is open as the month alone, the island's: the bar's clock does not light up for it.

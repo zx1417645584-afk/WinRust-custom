@@ -26,10 +26,8 @@ unsafe fn seen_apps() {
     }
 }
 
-/// Once a second: when the window in front lies under the bar (or just left), the glass copies the screen again.
-/// A maximized window never does: the bar keeps its own strip.
-pub(crate) unsafe fn tick(hwnd: HWND) {
-    let fg = GetForegroundWindow();
+/// Whether the window in front `fg` reaches under the dock `hwnd`, and where it is.
+pub(crate) unsafe fn under(fg: HWND, hwnd: HWND) -> (bool, [i32; 4]) {
     let (mut over, mut at) = (false, [0; 4]);
     if !fg.is_null() && fg != hwnd && IsIconic(fg) == 0 && IsWindowVisible(fg) != 0 && IsWindowVisible(hwnd) != 0 {
         let (mut r, mut b): (RECT, RECT) = (zeroed(), zeroed());
@@ -47,6 +45,14 @@ pub(crate) unsafe fn tick(hwnd: HWND) {
         over = r.bottom - frame > b.top && r.top < b.bottom && r.right > b.left && r.left < b.right;
         at = [r.left, r.top, r.right, r.bottom];
     }
+    (over, at)
+}
+
+/// Once a second: when the window in front lies under the bar (or just left), the glass copies the screen again.
+/// A maximized window never does: the bar keeps its own strip.
+pub(crate) unsafe fn tick(hwnd: HWND) {
+    let fg = GetForegroundWindow();
+    let (over, at) = under(fg, hwnd);
     // "fill the screen" switched, or the list of exceptions changed: the strip comes or goes, the windows follow
     thread_local! { static FIT: RefCell<Option<(bool, Vec<String>)>> = const { RefCell::new(None) }; }
     fit_app(fg);
@@ -70,18 +76,15 @@ pub(crate) unsafe fn tick(hwnd: HWND) {
         InvalidateRect(hwnd, null(), 0);
     }
     corner_place(hwnd);
-    // the bell's number: Windows is asked every few seconds (in a thread), the answer is counted here
+    // the bell's number: notif::poll asks Windows now and then (in a thread), the answer is counted here
     if i18n::style::glass_cfg().bell {
-        thread_local! { static N: Cell<u32> = const { Cell::new(0) }; }
-        let n = N.get();
-        N.set(n + 1);
-        if n % 5 == 1 {
-            notif::refresh();
-        }
         let count = notif::LIST.lock().map(|l| l.as_ref().map_or(0, |v| v.len())).unwrap_or(0);
         if NOTES.replace(count) != count {
             InvalidateRect(hwnd, null(), 0);
         }
+    }
+    if IsWindowVisible(hwnd) == 0 {
+        return; // away, not moved off the window: bar_step has the glass look again when the dock comes back
     }
     let (was, was_at) = UNDER.replace((over, at));
     if over != was || (over && at != was_at) {

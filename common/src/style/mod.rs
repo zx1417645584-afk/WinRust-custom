@@ -9,8 +9,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, 
 mod backdrop;
 mod bar;
 mod cache;
+mod corners;
 mod fonts;
 mod glass;
+mod own;
 mod palette;
 mod storage;
 mod themes;
@@ -27,6 +29,7 @@ pub use bar::{
     tiling_top, tray_all, try_set_align_left, try_set_autohide_mode, try_set_bar_opacity, try_set_bar_size,
     try_set_icon_size, try_set_side, try_set_start_left,
 };
+pub use corners::{CORNERS, Corners, corners, try_set_corners};
 pub use fonts::{
     custom_ui_font, icon_face, load_private_fonts, mac_face, sans_face, set_custom_ui_font,
     system_font_substitute, ui_face,
@@ -37,6 +40,7 @@ pub use glass::{
     nearest_size, parse_glass, save_glass, set_dock_apps, set_dock_seen, start_links, welcome_due,
     welcome_due_of, welcome_file, welcome_seen,
 };
+pub use own::{OwnStyle, set_own_style};
 pub use palette::{
     BAD, COLOR_NAMES, GOOD, MAC_LIGHT, PALS, Pal, WARN, card, custom_colors, mix, on_accent, pal,
     reset_custom, rgb, set_custom_color, try_reset_custom, try_set_custom_color,
@@ -49,6 +53,7 @@ pub use windows_looks::{
 
 use bar::{clear_tray_all, invalidate_all as invalidate_bar, invalidate_opacity};
 use cache::{Cached, CachedU8, Flag, now_ms, stale};
+use corners::{invalidate_corners, square_with};
 use fonts::invalidate_fonts;
 use glass::invalidate_glass;
 use palette::{colors_text, invalidate_colors, parse_colors, read_colors, save_colors};
@@ -110,10 +115,10 @@ impl Style {
         }
         ALL.into_iter().find(|v| v.name().eq_ignore_ascii_case(s.trim())).unwrap_or(Style::Normal)
     }
-    /// Square corners everywhere.
+    /// Square corners everywhere: the user's choice, else the style's own.
     // only the terminal keeps the monospace, square look; tiling uses the same sans and rounded shapes as the rest
     pub fn square(self) -> bool {
-        matches!(self, Style::Terminal | Style::Win98)
+        square_with(self, corners())
     }
     /// Still unfinished: the menu marks it with a red BETA.
     pub fn beta(self) -> bool {
@@ -146,6 +151,7 @@ pub fn reload() {
     invalidate_glass();
     invalidate_colors();
     invalidate_fonts();
+    invalidate_corners();
     reload_manual_style();
     if windows_looks::reload() {
         invalidate_colors();
@@ -160,8 +166,13 @@ fn reload_manual_style() {
     store(Style::parse(&name.unwrap_or_default()));
 }
 
-/// The current style. The file is read again within a second of a change, so a program that missed the broadcast still follows.
+/// The style this program shows: the shared one, unless it has its own (`set_own_style`).
 pub fn style() -> Style {
+    own::active().unwrap_or_else(bar_style)
+}
+
+/// The shared style, which the bar shows. The file is read again within a second of a change, so a program that missed the broadcast still follows.
+pub fn bar_style() -> Style {
     if let Some(look) = windows_looks::active() { return look.style; }
     if CUR.load(Relaxed) == u8::MAX || stale(READ_AT.load(Relaxed)) {
         reload_manual_style();
@@ -260,7 +271,7 @@ mod tests {
         assert_eq!(Style::parse("win11-dark"), Style::Win11Dark);
         assert!(Style::Win11Light.light());
         assert!(!Style::Win11Dark.light());
-        assert!(!Style::Win11Light.square() && !Style::Win11Dark.square());
+        assert!(!square_with(Style::Win11Light, Corners::Style) && !square_with(Style::Win11Dark, Corners::Style));
         assert!(!Style::Win11Light.beta() && !Style::Win11Dark.beta());
         assert_eq!(PALS[8].bg, rgb(243, 243, 243));
         assert_eq!(PALS[9].bg, rgb(32, 32, 32));

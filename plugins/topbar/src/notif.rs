@@ -137,6 +137,12 @@ fn fresh(seen: &mut Option<Seen>, now: &[Note]) -> Vec<Note> {
     }
 }
 
+/// Whether a pop-up may show now: not over a game, a presentation, in quiet hours or under "Do not disturb".
+pub fn welcome() -> bool {
+    let mut quns = 0;
+    !crate::quiet::on() && unsafe { windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut quns) < 0 || quns == 5 } // QUNS_ACCEPTS_NOTIFICATIONS
+}
+
 /// How long to wait before reading the toast list again while nothing changes (#2027): four seconds for the first
 /// idle reads, then doubling up to half a minute. Every read makes Windows write the whole history to the
 /// WpnUserService database, so a bar asking every four seconds all day keeps that service busy for nothing. Anything
@@ -157,23 +163,22 @@ pub(crate) const fn idle_gap(unchanged: u32) -> u64 {
 static IDLE: AtomicU32 = AtomicU32::new(0);
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-/// Looks for new notifications and tells the bar; nothing pops up over a game, a presentation or in quiet hours.
+/// Looks for new notifications and, with `pop`, tells the bar; nothing pops up over a game, a presentation, in quiet hours
+/// or with "Do not disturb" on: the list has it all the same.
 // shortcut: asked every 4 s; Windows gives its own event only to packaged apps
-pub fn poll() {
+pub fn poll(pop: bool) {
     if unsafe { crate::anim::now_ms() } < NEXT.load(Relaxed) {
         return; // the list has not changed: leave the notification service alone (#2027)
     }
-    crate::shared::spawn_one(&BUSY, || {
+    crate::shared::spawn_one(&BUSY, move || {
         unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
         if let Ok(Some(v)) = read() {
-            let new = fresh(&mut SEEN.lock().unwrap(), &v);
+            let new = fresh(&mut SEEN.lock().unwrap(), &v); // also without `pop`: what came meanwhile is no news later
             *LIST.lock().unwrap() = Some(v);
             let idle = if new.is_empty() { IDLE.load(Relaxed).saturating_add(1) } else { 0 };
             IDLE.store(idle, Relaxed);
             NEXT.store(unsafe { crate::anim::now_ms() } + idle_gap(idle), Relaxed);
-            let mut quns = 0;
-            let free = unsafe { windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut quns) } < 0 || quns == 5; // QUNS_ACCEPTS_NOTIFICATIONS
-            if !new.is_empty() && free {
+            if pop && !new.is_empty() && welcome() {
                 FRESH.lock().unwrap().extend(new.into_iter().take(ROWS));
                 unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(super::BAR.load(Relaxed) as _, super::TOAST, 0, 0) };
             }

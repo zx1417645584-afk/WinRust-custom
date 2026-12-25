@@ -12,7 +12,9 @@ mod i18n;
 pub mod audio;
 pub mod apps;
 pub mod assoc;
+pub mod backbuf;
 pub mod bar_displays;
+pub mod brightness;
 pub mod crash;
 pub mod desktop;
 #[cfg(feature = "dwrite")]
@@ -27,15 +29,19 @@ pub mod launch;
 pub mod live_wallpaper;
 pub mod mem;
 pub mod mft;
+pub(crate) mod mft_walk;
 pub mod mft_runs;
 pub mod mods;
+pub mod numbers;
 pub mod frames;
 pub mod motion;
 pub mod msg;
 pub mod place;
 pub mod policy;
 pub mod power;
+pub mod power_mode;
 pub mod proc;
+pub mod quiet;
 #[cfg(feature = "radios")]
 pub mod radios;
 pub mod reg;
@@ -53,6 +59,7 @@ pub mod tweaks;
 pub mod usage;
 pub mod utf16;
 pub mod svc;
+pub mod vulkan;
 pub mod wallpaper;
 pub mod window_list;
 
