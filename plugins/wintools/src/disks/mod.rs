@@ -211,6 +211,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
 }
 
 pub fn run() {
+    let Some(_single) = claim_single_instance(r"Local\WinRust.WinTools.Disks", "wintools-disks") else { return; };
     let h = window("wintools-disks", t!("Управление дисками", "Disk Management", tw: "磁碟管理", uk: "Керування дисками", es: "Administración de discos"), 840, 480, proc, MAIN, 0);
     crate::gui::run(h, &[(false, VK_F5, 4)]);
 }

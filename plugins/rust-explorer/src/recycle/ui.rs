@@ -9,10 +9,29 @@ use winrust_common::{t, tf};
 
 pub fn run() {
     unsafe {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+
+        let cls = w("RxBin");
+        let mutex_name = w(r"Local\WinRust.Explorer.RecycleBin");
+        let mh = CreateMutexW(ptr::null(), 0, mutex_name.as_ptr());
+        let already = !mh.is_null() && GetLastError() == ERROR_ALREADY_EXISTS;
+        let _guard = (!mh.is_null()).then(|| OwnedHandle::from_raw_handle(mh));
+        let existing = FindWindowW(cls.as_ptr(), ptr::null());
+        if !existing.is_null() {
+            if IsIconic(existing) != 0 {
+                ShowWindowAsync(existing, SW_RESTORE);
+            }
+            SetForegroundWindow(GetLastActivePopup(existing));
+            return;
+        }
+        if already {
+            return;
+        }
+
         SORT_COL.store(2, Relaxed); // the header's arrow: newest deletion first
         SORT_ASC.store(false, Relaxed);
         let inst = GetModuleHandleW(ptr::null());
-        let cls = w("RxBin");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(window::proc), hInstance: inst, lpszClassName: cls.as_ptr(), hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW), hIcon: LoadIconW(inst, 1 as _), hbrBackground: CreateSolidBrush(crate::ui::pal().bg), ..std::mem::zeroed() });
         let p = winrust_common::place::centered(crate::ui::sc(1040), crate::ui::sc(640));
         let h = CreateWindowExW(0, cls.as_ptr(), w(title()).as_ptr(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, p.x, p.y, p.w, p.h, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());

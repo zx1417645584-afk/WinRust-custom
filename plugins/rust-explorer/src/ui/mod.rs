@@ -39,7 +39,7 @@ pub use list_proc::{row_hot};
 pub(crate) use list_proc::*;
 pub use layout::{clear_remote_tab_drag, new_menu_anchor, place_edit, remote_tab_drag, tab_at, view_menu_anchor};
 pub(crate) use layout::*;
-pub use paint::{gdiplus_start};
+pub use paint::{gdiplus_start, gdiplus_stop};
 pub(crate) use paint::*;
 pub use status::{paint_status, status_dirty};
 pub use tips::{dismiss_tip};

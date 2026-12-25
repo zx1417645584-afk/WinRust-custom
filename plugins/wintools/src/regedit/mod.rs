@@ -268,6 +268,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
 }
 
 pub fn run() {
+    let Some(_single) = claim_single_instance(r"Local\WinRust.WinTools.Regedit", "wintools-regedit") else { return; };
     let h = window("wintools-regedit", t!("Редактор реестра", "Registry Editor", tw: "登錄編輯程式", uk: "Редактор реєстру", es: "Editor del Registro"), 960, 600, proc, MAIN, 0);
     crate::gui::run(h, &[(false, VK_F5, 2), (true, b'F' as u16, 21), (false, VK_F3, 22), (false, VK_ESCAPE, 23), (false, VK_F2, 19)]);
 }

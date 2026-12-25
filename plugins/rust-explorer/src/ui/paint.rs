@@ -4,13 +4,26 @@ use windows_sys::Win32::{UI::Input::KeyboardAndMouse::{GetFocus}};
 
 // ---------- painting ----------
 
+static GDIPLUS_TOKEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// GDI+ for anti-aliased rounded shapes (started once in main); fill() falls back to plain GDI without it.
 pub fn gdiplus_start() {
     use windows_sys::Win32::Graphics::GdiPlus::{GdiplusStartup, GdiplusStartupInput};
     unsafe {
         let (mut tok, mut inp): (usize, GdiplusStartupInput) = (0, std::mem::zeroed());
         inp.GdiplusVersion = 1;
-        GdiplusStartup(&mut tok, &inp, ptr::null_mut());
+        if GdiplusStartup(&mut tok, &inp, ptr::null_mut()) == 0 {
+            GDIPLUS_TOKEN.store(tok, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+/// Shuts down GDI+ cleanly before process exit so its background hook thread never stalls exit.
+pub fn gdiplus_stop() {
+    use windows_sys::Win32::Graphics::GdiPlus::GdiplusShutdown;
+    let tok = GDIPLUS_TOKEN.swap(0, std::sync::atomic::Ordering::AcqRel);
+    if tok != 0 {
+        unsafe { GdiplusShutdown(tok) };
     }
 }
 

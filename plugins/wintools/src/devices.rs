@@ -250,6 +250,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
 }
 
 pub fn run() {
+    let Some(_single) = claim_single_instance(r"Local\WinRust.WinTools.Devices", "wintools-devices") else { return; };
     let h = window("wintools-devices", t!("Диспетчер устройств", "Device Manager", tw: "裝置管理員", uk: "Диспетчер пристроїв", es: "Administrador de dispositivos"), 860, 600, proc, MAIN, 0);
     crate::gui::run(h, &[(false, VK_F5, 4)]);
 }

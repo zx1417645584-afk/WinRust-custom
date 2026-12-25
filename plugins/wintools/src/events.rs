@@ -285,6 +285,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
 }
 
 pub fn run() {
+    let Some(_single) = claim_single_instance(r"Local\WinRust.WinTools.Events", "wintools-events") else { return; };
     let h = window("wintools-events", t!("Просмотр событий", "Event Viewer", tw: "事件檢視器", uk: "Перегляд подій", es: "Visor de eventos"), 900, 620, proc, MAIN, 0);
     send(ctl_h(0), CB_SETCURSEL, 0, 0);
     load(h);

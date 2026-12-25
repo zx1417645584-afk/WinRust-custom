@@ -146,7 +146,12 @@ fn main() {
         ui::gdiplus_start();
         ui::dark_mode();
         InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES });
-        if bin { sh::init(); return recycle::run(); } // OLE: for dragging out
+        if bin {
+            sh::init();
+            recycle::run();
+            ui::gdiplus_stop();
+            std::process::exit(0);
+        } // OLE: for dragging out
         let inst = GetModuleHandleW(ptr::null());
         let cls = w("RustExplorer");
         if desktop {
@@ -313,4 +318,6 @@ fn main() {
         }
     }
     undo::wait_for_deletes();
+    ui::gdiplus_stop();
+    std::process::exit(0);
 }

@@ -145,6 +145,50 @@ pub fn apply_icon(h: HWND) {
     set_relaunch_icon(h, id);
 }
 
+/// Guard keeping a single-instance named mutex alive for the lifetime of a tool window.
+pub struct SingleInstanceGuard(#[allow(dead_code)] Option<std::os::windows::io::OwnedHandle>);
+
+/// Claims a named single-instance mutex; if another instance already owns it (or its window exists),
+/// brings the existing window to the foreground and returns `None`.
+pub fn claim_single_instance(mutex_name: &str, window_class: &str) -> Option<SingleInstanceGuard> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    unsafe {
+        let mh = CreateMutexW(null(), 0, w(mutex_name).as_ptr());
+        let already = !mh.is_null() && GetLastError() == ERROR_ALREADY_EXISTS;
+        let guard = (!mh.is_null()).then(|| OwnedHandle::from_raw_handle(mh));
+        let existing = FindWindowW(w(window_class).as_ptr(), null());
+        if !existing.is_null() {
+            if IsIconic(existing) != 0 {
+                ShowWindowAsync(existing, SW_RESTORE);
+            }
+            SetForegroundWindow(GetLastActivePopup(existing));
+            return None;
+        }
+        if already {
+            return None;
+        }
+        Some(SingleInstanceGuard(guard))
+    }
+}
+
+#[cfg(test)]
+mod single_instance_tests {
+    use super::claim_single_instance;
+
+    #[test]
+    fn single_instance_blocks_duplicate_until_dropped() {
+        let name = format!(r"Local\WinRust.WinTools.Test.{}", std::process::id());
+        let first = claim_single_instance(&name, "wintools-nonexistent-test-class");
+        assert!(first.is_some(), "first instance should claim mutex");
+        let second = claim_single_instance(&name, "wintools-nonexistent-test-class");
+        assert!(second.is_none(), "second instance should be blocked while first is alive");
+        drop(first);
+        let third = claim_single_instance(&name, "wintools-nonexistent-test-class");
+        assert!(third.is_some(), "mutex should be claimable again after drop");
+    }
+}
+
 /// Shows the window and pumps messages. `keys`: (Ctrl held, virtual key, command id) sent to the window as WM_COMMAND.
 pub fn run(main: HWND, keys: &[(bool, u16, usize)]) {
     set_identity(main);
