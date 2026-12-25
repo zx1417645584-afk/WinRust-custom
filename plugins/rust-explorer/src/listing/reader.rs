@@ -8,13 +8,28 @@ use super::load::{load_rows, show_folder};
 use super::rows::{rows_changed_from, rows_sorted};
 use super::select::{selected, selection_indices};
 use crate::*;
+use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 
 /// How long the UI thread waits for a folder: most are read by then and open in one step.
 const WAIT: std::time::Duration = std::time::Duration::from_millis(60);
+/// Drive free-space polling intervals (run off the UI thread so sleeping/busy HDDs never stall the window or wake every 1.5 s).
+const CAPACITY_POLL_THIS_PC_MS: u64 = 5_000;
+const CAPACITY_POLL_FOLDER_MS: u64 = 15_000;
+static LAST_CAP_POLL_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Forces the next timer tick to refresh drive free space on a worker (e.g. right after a copy/delete job finishes).
+pub(crate) fn reset_capacity_poll() {
+    LAST_CAP_POLL_MS.store(0, Relaxed);
+}
+
+fn should_poll_capacity(last_ms: u64, now_ms: u64, on_drives: bool) -> bool {
+    let interval = if on_drives { CAPACITY_POLL_THIS_PC_MS } else { CAPACITY_POLL_FOLDER_MS };
+    last_ms == 0 || now_ms.saturating_sub(last_ms) >= interval
+}
 
 /// What the reader sends back in `WM_ROWS`.
-pub(crate) enum Answer { Opened(Opened), Changed(Changed), Recent(finding::Recent) }
+pub(crate) enum Answer { Opened(Opened), Changed(Changed), Recent(finding::Recent), Capacities(Vec<(String, (u64, u64))>) }
 
 /// The rows of a folder the user goes to; None = unreadable. `tab`: the closed tab that comes back with them.
 pub(crate) struct Opened { request: u32, trail: bool, tab: Option<Closed>, dir: PathBuf, seen: Option<std::time::SystemTime>, sort: (usize, bool), rows: Option<Vec<Row>> }
@@ -69,7 +84,18 @@ fn read(h: HWND, trail: bool, tab: Option<Closed>, dir: PathBuf) -> Result<(), (
 }
 
 pub(crate) fn answered(h: HWND, a: Answer) {
-    match a { Answer::Opened(o) => opened(h, o), Answer::Changed(c) => unsafe { changed(h, c) }, Answer::Recent(r) => finding::recent_answered(h, r) }
+    match a {
+        Answer::Opened(o) => opened(h, o),
+        Answer::Changed(c) => unsafe { changed(h, c) },
+        Answer::Recent(r) => finding::recent_answered(h, r),
+        Answer::Capacities(updates) => {
+            if ui::apply_capacities(&updates) && showing_drives() {
+                let list = ST.with_borrow(|st| st.list);
+                unsafe { InvalidateRect(list, ptr::null(), 0); } // This PC draws free space from the drive table: no reload, the selection stays
+                details::refresh();
+            }
+        }
+    }
 }
 
 fn opened(h: HWND, o: Opened) {
@@ -96,22 +122,40 @@ fn opened(h: HWND, o: Opened) {
 // shortcut: network folders (a dead share would hold the reader for minutes) and FAT drives (no folder times) still need F5
 pub(crate) unsafe fn refresh_if_changed(h: HWND) { unsafe {
     static BUSY: AtomicBool = AtomicBool::new(false);
+    static CAP_BUSY: AtomicBool = AtomicBool::new(false);
     // a running copy / move / delete already owns the disks and reloads the list when it posts WM_JOB
     if RENAMING.load(Relaxed) || jobs::busy() { return; }
-    let (list, dir) = ST.with_borrow(|st| (st.list, st.dir.clone()));
-    if IsIconic(h) == 0 && ui::refresh_capacity() && showing_drives() {
-        InvalidateRect(list, ptr::null(), 0); // This PC draws free space from the drive table: no reload, the selection stays
-        details::refresh();
+    let dir = ST.with_borrow(|st| st.dir.clone());
+    if IsIconic(h) == 0 {
+        let now_ms = windows_sys::Win32::System::SystemInformation::GetTickCount64();
+        let last_ms = LAST_CAP_POLL_MS.load(Relaxed);
+        if should_poll_capacity(last_ms, now_ms, showing_drives()) && !CAP_BUSY.swap(true, Relaxed) {
+            let roots = ui::capacity_roots();
+            if roots.is_empty() {
+                LAST_CAP_POLL_MS.store(now_ms, Relaxed);
+                CAP_BUSY.store(false, Relaxed);
+            } else {
+                let hw = h as isize;
+                let started = std::thread::Builder::new().spawn(move || {
+                    let updates = ui::read_capacities(&roots);
+                    LAST_CAP_POLL_MS.store(windows_sys::Win32::System::SystemInformation::GetTickCount64(), Relaxed);
+                    let _ = wm::ROWS.post(hw, Answer::Capacities(updates));
+                    CAP_BUSY.store(false, Relaxed);
+                });
+                if started.is_err() { CAP_BUSY.store(false, Relaxed); }
+            }
+        }
     }
     if ui::searching() || this_pc(&dir) || in_zip() || sh::is_portable(&dir) || dir.to_string_lossy().starts_with(r"\\") { return; }
-    let root: PathBuf = dir.components().take(2).collect();
-    if windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(w(&root.to_string_lossy()).as_ptr()) == 4 { return; } // DRIVE_REMOTE
     if BUSY.swap(true, Relaxed) { return; }
     let (hw, era, seen, sort) = (h as isize, wm::LISTING.current(), SEEN_CHANGE.get(), sorted_by());
     let started = std::thread::Builder::new().spawn(move || {
-        let now = changed_at(&dir);
-        if now != seen {
-            if let Some(rows) = rows_sorted(&dir, sort) { let _ = wm::ROWS.post(hw, Answer::Changed(Changed { era, dir, now, sort, rows })); }
+        let root: PathBuf = dir.components().take(2).collect();
+        if windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(w(&root.to_string_lossy()).as_ptr()) != 4 { // not DRIVE_REMOTE
+            let now = changed_at(&dir);
+            if now != seen {
+                if let Some(rows) = rows_sorted(&dir, sort) { let _ = wm::ROWS.post(hw, Answer::Changed(Changed { era, dir, now, sort, rows })); }
+            }
         }
         BUSY.store(false, Relaxed);
     });
@@ -172,4 +216,14 @@ fn an_answer_reaches_the_waiting_window_or_is_posted_late_never_both_or_none() {
     let (tx, rx) = sync_channel::<i32>(0);
     drop(tx);
     assert!(soon(rx, Duration::from_millis(1)).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn capacity_polling_throttles_background_queries_by_view() {
+    assert!(should_poll_capacity(0, 1000, false));
+    assert!(!should_poll_capacity(1000, 5000, false));
+    assert!(should_poll_capacity(1000, 16_000, false));
+    assert!(!should_poll_capacity(1000, 5_999, true));
+    assert!(should_poll_capacity(1000, 6_000, true));
 }

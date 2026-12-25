@@ -80,9 +80,15 @@ fn run_address_cmd(h: HWND, raw: &str, dir: &Path) -> bool {
     unsafe { ShellExecuteExW(&mut sei) != 0 }
 }
 
+/// Whether `open_path` can send `p` straight to `go` (background worker) without probing `p.is_dir()`
+/// or checking for bare address-bar commands on the UI thread.
+fn opens_directly_without_probe(p: &PathBuf) -> bool {
+    p.is_absolute() || this_pc(p) || is_bin(p) || sh::is_portable(p) || zipx::split_zip(p).is_some()
+}
+
 /// Opens `p` from the address bar or the left pane: network paths connect on a worker (the server and the login box
-/// can wait), virtual/portable/archive folders load directly, bare commands like `cmd` or `code .` run in the current
-/// folder, and everything else opens right away (`go`).
+/// can wait), full/virtual/portable/archive folders go straight to `go` (background reader) without probing the disk
+/// on the UI thread, bare commands like `cmd` or `code .` run in the current folder, and everything else opens right away.
 pub(super) fn open_path(h: HWND, p: PathBuf) {
     let request = wm::NETWORK_NAV.bump();
     let (server, share) = (unc_server(&p), unc_share(&p));
@@ -100,7 +106,7 @@ pub(super) fn open_path(h: HWND, p: PathBuf) {
             };
             let _ = wm::NET.post(hw as isize, (request, p, result));
         });
-    } else if this_pc(&p) || is_bin(&p) || sh::is_portable(&p) || zipx::split_zip(&p).is_some() || p.is_dir() || !run_address_cmd(h, &p.to_string_lossy(), &cur_dir()) {
+    } else if opens_directly_without_probe(&p) || p.is_dir() || !run_address_cmd(h, &p.to_string_lossy(), &cur_dir()) {
         go(h, p);
     }
 }
@@ -306,6 +312,16 @@ mod address_cmd_tests {
         assert_eq!(split_address_cmd("shell:ControlPanelFolder"), None);
         assert_eq!(split_address_cmd(r"C:\missing\folder"), None);
         assert_eq!(split_address_cmd(r"\\server\share"), None);
+    }
+
+    #[test]
+    fn absolute_and_virtual_paths_skip_ui_thread_dir_probe() {
+        assert!(opens_directly_without_probe(&PathBuf::from(r"H:\1")));
+        assert!(opens_directly_without_probe(&PathBuf::from(r"C:\")));
+        assert!(opens_directly_without_probe(&PathBuf::from(THIS_PC)));
+        assert!(opens_directly_without_probe(&PathBuf::from(BIN)));
+        assert!(!opens_directly_without_probe(&PathBuf::from("cmd")));
+        assert!(!opens_directly_without_probe(&PathBuf::from("wt -d .")));
     }
 }
 

@@ -188,7 +188,6 @@ pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTim
         }
     }
     unsafe { SetWindowTextW(edit, w(&address_text(&dir)).as_ptr()) };
-    shellwin::navigated(&dir);
     if !desk() { list_view(list, this_pc(&dir)); unsafe { ui::measure_columns(main_list, same) }; ui::place_edit(tab); }
     tab_text(tab, active, &label(&dir), false);
     ui::nav_dirty(); // the pane highlights where we are
@@ -210,6 +209,7 @@ pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTim
     if let Some(child) = (!desk()).then(|| came_from(&from, &dir)).flatten() {
         select_row(&child);
     }
+    shellwin::navigated(&dir);
     if !desk() {
         maybe_auto_calc_folder_sizes(h, &dir);
         details::refresh(); // a new folder or a new selection: the details pane follows

@@ -93,10 +93,22 @@ fn update_capacity(drives: &mut [Drive], read: impl Fn(&str) -> Option<(u64, u64
     changed
 }
 
-/// Free space moves while the window is open (#1746): reads it again for the drive rows and the left pane.
-/// True if something changed, so that the caller repaints the list.
-pub(crate) fn refresh_capacity() -> bool {
-    if !DRIVES.with_borrow_mut(|drives| update_capacity(drives, capacity)) { return false; }
+/// Drive roots whose free space is currently tracked (pure in-memory, safe on UI thread).
+pub(crate) fn capacity_roots() -> Vec<String> {
+    DRIVES.with_borrow(|drives| drives.iter().filter(|d| d.cap.is_some()).map(|d| d.root.clone()).collect())
+}
+
+/// Reads `(free, total)` for each root off the UI thread so spinning-up or busy mechanical drives never stall the window.
+pub(crate) fn read_capacities(roots: &[String]) -> Vec<(String, (u64, u64))> {
+    roots.iter().filter_map(|root| capacity(root).map(|cap| (root.clone(), cap))).collect()
+}
+
+/// Applies background-read capacities to `DRIVES` and `NAV` without touching the disk.
+pub(crate) fn apply_capacities(updates: &[(String, (u64, u64))]) -> bool {
+    let changed = DRIVES.with_borrow_mut(|drives| {
+        update_capacity(drives, |root| updates.iter().find(|(r, _)| r == root).map(|&(_, cap)| cap))
+    });
+    if !changed { return false; }
     NAV.with_borrow_mut(|nav| {
         for it in nav.iter_mut().filter(|it| it.cap.is_some()) {
             if let Some((_, _, cap)) = it.path.to_str().and_then(drive_info) { it.cap = cap; }
@@ -246,5 +258,15 @@ mod capacity_tests {
         assert!(!update_capacity(&mut drives, |_| Some((40, 100)))); // the same: nothing to repaint
         assert!(!update_capacity(&mut drives, |_| None)); // a failed read keeps what is shown
         assert_eq!(drives[0].cap, Some((40, 100)));
+    }
+
+    #[test]
+    fn apply_capacities_updates_in_memory_without_disk_io() {
+        super::DRIVES.set(vec![drive("C:\\", Some((50, 100))), drive("H:\\", Some((200, 1000))), drive("N:\\", None)]);
+        assert_eq!(super::capacity_roots(), vec!["C:\\".to_string(), "H:\\".to_string()]);
+        assert!(!super::apply_capacities(&[("C:\\".into(), (50, 100)), ("H:\\".into(), (200, 1000))]));
+        assert!(super::apply_capacities(&[("H:\\".into(), (180, 1000))]));
+        assert_eq!(super::drive_info("H:\\").unwrap().2, Some((180, 1000)));
+        assert_eq!(super::drive_info("C:\\").unwrap().2, Some((50, 100)));
     }
 }

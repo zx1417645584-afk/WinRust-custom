@@ -5,7 +5,15 @@
 //! Only a window that already exists when the app calls is found: when there is none, Windows starts the folder's handler and
 //! waits 20 s for a window of its own that never comes. So the always-running desktop process also registers stand-ins for
 //! the common folders (Downloads...); their `SelectItem` opens a real window on the file.
-use std::{cell::RefCell, ffi::c_void, os::windows::{ffi::OsStrExt, process::CommandExt}, path::{Path, PathBuf}, sync::Mutex};
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    ffi::c_void,
+    os::windows::{ffi::OsStrExt, process::CommandExt},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, mpsc},
+    time::Duration,
+};
 use windows::{
     core::*,
     Win32::{
@@ -15,10 +23,114 @@ use windows::{
     },
 };
 
+const WM_WAKE: u32 = WM_APP + 1;
+
+enum Cmd {
+    Register(isize),
+    RegisterResident(Vec<PathBuf>),
+    Navigated(PathBuf),
+    Revoke(mpsc::SyncSender<()>),
+}
+
+struct Worker {
+    msg_hwnd: isize,
+    queue: Arc<Mutex<VecDeque<Cmd>>>,
+}
+
+static WORKER: OnceLock<Option<Worker>> = OnceLock::new();
 
 struct Reg { sw: IShellWindows, cookie: i32, live: bool, desktop_pidl: bool } // live: the window whose folder changes (not a stand-in)
-thread_local! { static REG: RefCell<Vec<Reg>> = const { RefCell::new(Vec::new()) }; }
+thread_local! {
+    static REG: RefCell<Vec<Reg>> = const { RefCell::new(Vec::new()) };
+    static RESIDENT_HWND: RefCell<Option<HWND>> = const { RefCell::new(None) };
+}
 static DIR: Mutex<String> = Mutex::new(String::new());
+
+/// Coalesces consecutive `Navigated` commands so rapid directory hops only parse and publish the latest folder.
+fn push_cmd(queue: &mut VecDeque<Cmd>, cmd: Cmd) {
+    if let Cmd::Navigated(dir) = cmd {
+        if let Some(Cmd::Navigated(prev)) = queue.back_mut() {
+            *prev = dir;
+            return;
+        }
+        queue.push_back(Cmd::Navigated(dir));
+        return;
+    }
+    queue.push_back(cmd);
+}
+
+fn worker() -> Option<&'static Worker> {
+    WORKER.get_or_init(|| {
+        let queue = Arc::new(Mutex::new(VecDeque::<Cmd>::new()));
+        let q = queue.clone();
+        let (tx, rx) = mpsc::sync_channel::<Option<isize>>(1);
+        let started = std::thread::Builder::new().name("rx-shellwin".into()).spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let msg_hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!(""),
+                WINDOW_STYLE(0),
+                0, 0, 0, 0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            ).ok();
+            let Some(msg_hwnd) = msg_hwnd else {
+                let _ = tx.send(None);
+                CoUninitialize();
+                return;
+            };
+            let _ = tx.send(Some(msg_hwnd.0 as isize));
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                if msg.hwnd == msg_hwnd && msg.message == WM_WAKE {
+                    let mut quit = false;
+                    loop {
+                        let next = q.lock().unwrap().pop_front();
+                        let Some(cmd) = next else { break };
+                        match cmd {
+                            Cmd::Register(hwnd) => register_on_sta(hwnd),
+                            Cmd::RegisterResident(dirs) => register_resident_on_sta(&dirs),
+                            Cmd::Navigated(dir) => navigated_on_sta(&dir),
+                            Cmd::Revoke(done) => {
+                                revoke_on_sta();
+                                let _ = done.send(());
+                                PostQuitMessage(0);
+                                quit = true;
+                                break;
+                            }
+                        }
+                    }
+                    if quit {
+                        break;
+                    }
+                    continue;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            revoke_on_sta();
+            let _ = DestroyWindow(msg_hwnd);
+            CoUninitialize();
+        });
+        if started.is_err() {
+            return None;
+        }
+        let msg_hwnd = rx.recv_timeout(Duration::from_secs(2)).ok().flatten()?;
+        Some(Worker { msg_hwnd, queue })
+    }).as_ref()
+}
+
+fn send_cmd(cmd: Cmd) -> bool {
+    let Some(w) = worker() else { return false };
+    {
+        let mut q = w.queue.lock().unwrap();
+        push_cmd(&mut q, cmd);
+    }
+    unsafe { PostMessageW(Some(HWND(w.msg_hwnd as *mut c_void)), WM_WAKE, WPARAM(0), LPARAM(0)).is_ok() }
+}
 
 fn nope<T>() -> Result<T> { Err(E_NOTIMPL.into()) }
 fn url(dir: &str) -> String { format!("file:///{}", cur(dir).replace('\\', "/")) }
@@ -75,8 +187,7 @@ fn add(hwnd: isize, dir: &Path, resident: bool, desktop_pidl: bool) -> Result<()
     Ok(())
 }
 
-/// Registers the window (call once, after the folder is shown, on the UI thread).
-pub fn register(hwnd: isize) {
+fn register_on_sta(hwnd: isize) {
     let dir = DIR.lock().unwrap().clone();
     // Keep the canonical ID for other shell callers, and the desktop-parsed ID for Chromium.
     for desktop_pidl in [false, true] {
@@ -84,11 +195,11 @@ pub fn register(hwnd: isize) {
     }
 }
 
-/// The always-running desktop process: stand-ins for `dirs`, so "Show in folder" there opens a window on the file.
-pub fn register_resident(dirs: &[PathBuf]) {
+fn register_resident_on_sta(dirs: &[PathBuf]) {
     // the shell may bring this window to the front; a hidden one on its own keeps the desktop where it is
     let h = unsafe { CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, None, None) };
     if let Ok(h) = h {
+        RESIDENT_HWND.set(Some(h));
         for dir in dirs {
             for desktop_pidl in [false, true] {
                 let _ = add(h.0 as isize, dir, true, desktop_pidl);
@@ -97,9 +208,7 @@ pub fn register_resident(dirs: &[PathBuf]) {
     }
 }
 
-/// The window now shows `dir`: the shell matches later requests against it.
-pub fn navigated(dir: &Path) {
-    *DIR.lock().unwrap() = dir.to_string_lossy().into_owned();
+fn navigated_on_sta(dir: &Path) {
     REG.with_borrow(|rs| {
         for r in rs.iter().filter(|r| r.live) {
             if let Some(location) = pidl_variant(dir, r.desktop_pidl) {
@@ -109,8 +218,38 @@ pub fn navigated(dir: &Path) {
     });
 }
 
-pub fn revoke() {
+fn revoke_on_sta() {
     for r in REG.take() { unsafe { let _ = r.sw.Revoke(r.cookie); } }
+    if let Some(h) = RESIDENT_HWND.take() {
+        unsafe { let _ = DestroyWindow(h); }
+    }
+}
+
+/// Registers the window on the dedicated shell STA worker so COM/PIDL disk calls never stall the UI thread.
+pub fn register(hwnd: isize) {
+    let _ = send_cmd(Cmd::Register(hwnd));
+}
+
+/// The always-running desktop process: stand-ins for `dirs`, so "Show in folder" there opens a window on the file.
+pub fn register_resident(dirs: &[PathBuf]) {
+    let _ = send_cmd(Cmd::RegisterResident(dirs.to_vec()));
+}
+
+/// The window now shows `dir`: queues PIDL parsing and `IShellWindows::OnNavigate` off the UI thread.
+pub fn navigated(dir: &Path) {
+    *DIR.lock().unwrap() = dir.to_string_lossy().into_owned();
+    let _ = send_cmd(Cmd::Navigated(dir.to_path_buf()));
+}
+
+pub fn revoke() {
+    let Some(w) = WORKER.get().and_then(|o| o.as_ref()) else { return };
+    let (tx, rx) = mpsc::sync_channel(1);
+    {
+        let mut q = w.queue.lock().unwrap();
+        q.push_back(Cmd::Revoke(tx));
+    }
+    let _ = unsafe { PostMessageW(Some(HWND(w.msg_hwnd as *mut c_void)), WM_WAKE, WPARAM(0), LPARAM(0)) };
+    let _ = rx.recv_timeout(Duration::from_millis(250));
 }
 
 #[implement(IWebBrowser2, IServiceProvider)]
@@ -306,7 +445,8 @@ impl IWebBrowser2_Impl for Browser_Impl {
 
 #[cfg(test)]
 mod tests {
-    use super::norm_dir_key;
+    use super::{Cmd, norm_dir_key, push_cmd};
+    use std::{collections::VecDeque, path::PathBuf};
 
     #[test]
     fn dir_keys_ignore_trailing_slashes_except_drive_root() {
@@ -314,5 +454,17 @@ mod tests {
         assert_eq!(norm_dir_key(r"c:/"), r"c:\");
         assert_eq!(norm_dir_key(r"D:\Games\"), r"d:\games");
         assert_eq!(norm_dir_key(r"d:/games"), r"d:\games");
+    }
+
+    #[test]
+    fn consecutive_navigated_commands_coalesce_to_latest() {
+        let mut q = VecDeque::new();
+        push_cmd(&mut q, Cmd::Register(1));
+        push_cmd(&mut q, Cmd::Navigated(PathBuf::from(r"H:\1")));
+        push_cmd(&mut q, Cmd::Navigated(PathBuf::from(r"H:\2")));
+        push_cmd(&mut q, Cmd::Navigated(PathBuf::from(r"H:\3")));
+        assert_eq!(q.len(), 2);
+        assert!(matches!(q.front(), Some(Cmd::Register(1))));
+        assert!(matches!(q.back(), Some(Cmd::Navigated(p)) if p == &PathBuf::from(r"H:\3")));
     }
 }
