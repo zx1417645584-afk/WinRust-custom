@@ -106,6 +106,7 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
             }
             island::wake(); // back on top of the newly active app at once
             shelf::update(); // the dot under the app in front
+            hide_taskbar_if_shown(); // suppress Explorer's native taskbar immediately if clicking desktop wakes it
             fs_update(bar); // EVENT_SYSTEM_FOREGROUND: the active button and fullscreen may change
             true
         }
